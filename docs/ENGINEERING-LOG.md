@@ -17,6 +17,23 @@
 
 ---
 
+## [0.4.2 · 对照 Codex apply-patch 测试集：17 个用例跑出 2 处口径差异 · 2026-11-26]
+
+**目标**：不只看自己的测试，拿同类开源项目的真实测试文件对本项目实现跑一遍。选取 OpenAI Codex CLI 的 `codex-rs/apply-patch/tests/suite/tool.rs`（main，2026-11-26 抓取，21 个测试），挑出本项目声称支持的子集 17 个。
+
+**结果**：11 同口径通过、4 行尾差异、2 设计差异。
+- 通过：多文件 add/update/delete、多 hunk、重复行保序、上下文缺失失败且不改盘、空补丁、空 Update 段、Delete 缺失失败、Update 缺失失败、无效 hunk 头、部分成功保留已落盘文件。
+- 刻意差异：CRLF/CR 统一规范化为 LF；Add 不补尾换行；Add 到已存在文件拒绝（Codex 走覆盖）；不支持 Move to。
+- 发现：`*** Move to:` 落到通用解析错误，报「不是合法的补丁行」——模型会去重写整段补丁，而不是换用 Add + Delete。已改为明确提示。
+
+**改动**：`shared/tools/patch.ts` 加 Move to 特判；`src/chat-tool-runner.test.ts` 补 8 条（该文件 52 条全绿）；文档数字同批更新（README / gates.md / DELIVERY-HANDOFF，3295→3303）。`site-baseline --json` 仍 126 目标 / 3375 位点、drifted 0；`check:doc-claims` PASS。
+
+**本机环境事故（值得记）**：本地 `./node_modules/.bin/vitest` 启动会打印 `d:/ox/ox-commander`（小写盘符），随后所有测试文件在 `describe` 处报 `Cannot read properties of undefined (reading 'config')`。根因是 Windows 盘符大小写导致 ESM 解析出两份模块实例、collector 上下文丢失（vitest 4 已知问题，社区包 `@ux-ui/vitest-runner` 就是为它写的）。绕过：`node node_modules/vitest/vitest.mjs run ...`（cwd 保持大写盘符），或 `node_modules/.bin` 之外的方式启动。`check-doc-claims` 内部就是这么调的，所以门禁不受影响。
+
+**边界**：Codex 的 snapshot 场景（fixtures 整树比对）未移植——它测二进制 CLI 的最终文件树，本项目已有 ToolRunner 级的临时目录断言；Move/覆盖两条按本项目口径拒绝，不是漏实现。
+
+---
+
 ## [0.4.1 · 真实 Bailu 全链验证：DSML 工具调用落进正文 · 2026-11-26]
 
 **目标**：用用户提供的 OpenAI 兼容端点与 `bailu-2.8` 做真实验证，不只看 mock 单测。

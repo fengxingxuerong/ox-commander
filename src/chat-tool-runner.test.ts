@@ -229,6 +229,111 @@ describe("ToolRunner · 补丁改动记录", () => {
   });
 });
 
+/*
+ * 对照 Codex CLI 的 apply-patch 测试集（codex-rs/apply-patch/tests/suite/tool.rs
+ * @ main，2026-11-26 抓取）。挑的是本项目声称支持的子集：多块、重复行、上下文
+ * 不匹配、空段、缺失文件，外加三处口径差异。Codex 跑 Rust 二进制，这里跑本项目
+ * 真实的 ToolRunner（含落盘与 changes 记录），断言的是磁盘结果而不是中间对象。
+ *
+ * 刻意不同的三处写进用例名：行尾统一 LF、Add 拒绝覆盖、不支持文件移动。
+ * 它们是设计口径，不是漏测。
+ */
+describe("ToolRunner · 对照 Codex apply-patch 用例", () => {
+  it("同一文件的多个 @@ 块按顺序应用（Codex applies_multiple_chunks）", async () => {
+    const root = project();
+    write(root, "multi.txt", "line1\nline2\nline3\nline4\n");
+    const res = await runner(root).run(
+      call("apply_patch", {
+        patch: "*** Begin Patch\n*** Update File: multi.txt\n@@\n-line2\n+changed2\n@@\n-line4\n+changed4\n*** End Patch",
+      }),
+    );
+    expect(res.ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, "multi.txt"), "utf8")).toBe("line1\nchanged2\nline3\nchanged4\n");
+  });
+
+  it("重复行保持补丁给出的顺序（Codex preserves_change_order_with_repeated_lines）", async () => {
+    const root = project();
+    write(root, "repeated.txt", "a\nb\n");
+    const res = await runner(root).run(
+      call("apply_patch", {
+        patch: "*** Begin Patch\n*** Update File: repeated.txt\n@@\n-a\n-b\n+b\n+b\n+a\n*** End Patch",
+      }),
+    );
+    expect(res.ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, "repeated.txt"), "utf8")).toBe("b\nb\na\n");
+  });
+
+  it("上下文找不到时失败且不改文件（Codex reports_missing_context）", async () => {
+    const root = project();
+    write(root, "modify.txt", "line1\nline2\n");
+    const res = await runner(root).run(
+      call("apply_patch", {
+        patch: "*** Begin Patch\n*** Update File: modify.txt\n@@\n-missing\n+changed\n*** End Patch",
+      }),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.reason).toContain("不会模糊匹配");
+    expect(fs.readFileSync(path.join(root, "modify.txt"), "utf8")).toBe("line1\nline2\n");
+  });
+
+  it("空补丁与只有上下文行的 Update 段都被拒绝（Codex 两个用例合并）", async () => {
+    const root = project();
+    const empty = await runner(root).run(call("apply_patch", { patch: "*** Begin Patch\n*** End Patch" }));
+    expect(empty.ok).toBe(false);
+    expect(empty.reason).toContain("没有任何文件段");
+
+    const noop = await runner(root).run(
+      call("apply_patch", { patch: "*** Begin Patch\n*** Update File: foo.txt\n*** End Patch" }),
+    );
+    expect(noop.ok).toBe(false);
+    expect(noop.reason).toContain("没有任何改动行");
+  });
+
+  it("Delete 不存在的文件失败，不静默成功（Codex rejects_missing_file_delete）", async () => {
+    const root = project();
+    const res = await runner(root).run(
+      call("apply_patch", { patch: "*** Begin Patch\n*** Delete File: missing.txt\n*** End Patch" }),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.reason).toContain("文件不存在");
+  });
+
+  it("Add 已存在的文件被拒绝（Codex 走覆盖；本项目不用覆盖冒充新增）", async () => {
+    const root = project();
+    write(root, "duplicate.txt", "old content\n");
+    const res = await runner(root).run(
+      call("apply_patch", { patch: "*** Begin Patch\n*** Add File: duplicate.txt\n+new content\n*** End Patch" }),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.reason).toContain("文件已存在，不能用 Add File");
+    expect(fs.readFileSync(path.join(root, "duplicate.txt"), "utf8")).toBe("old content\n");
+  });
+
+  it("*** Move to: 给明确的不支持理由，而不是「不是合法的补丁行」", async () => {
+    const root = project();
+    write(root, "old/name.txt", "old content\n");
+    const res = await runner(root).run(
+      call("apply_patch", {
+        patch:
+          "*** Begin Patch\n*** Update File: old/name.txt\n*** Move to: renamed/dir/name.txt\n@@\n-old content\n+new content\n*** End Patch",
+      }),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.reason).toContain("暂不支持文件移动");
+    expect(fs.readFileSync(path.join(root, "old/name.txt"), "utf8")).toBe("old content\n");
+  });
+
+  it("CRLF 输入被规范化为 LF（Codex 保留原行尾；本项目口径是统一 LF）", async () => {
+    const root = project();
+    write(root, "crlf.txt", "one\r\ntwo\r\n");
+    const res = await runner(root).run(
+      call("apply_patch", { patch: "*** Begin Patch\n*** Update File: crlf.txt\n@@\n-one\n+uno\n*** End Patch" }),
+    );
+    expect(res.ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, "crlf.txt"), "utf8")).toBe("uno\ntwo\n");
+  });
+});
+
 describe("ToolRunner · 命令与审批", () => {
   it("命令输出超限时结果带 truncatedFrom", async () => {
     const root = project();

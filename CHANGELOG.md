@@ -10,6 +10,10 @@
 
 ## [Unreleased]
 
+（暂无未发布改动。）
+
+## [0.4.2] — 2026-11-26
+
 ### 兼容（真实 Bailu OpenAI 兼容接口与 DSML 工具调用 · 2026-11-26）
 
 - 用 `bailu-2.8` 实测 `/models`、`/chat/completions`、SSE 流式和标准 `tool_calls`；同时兼容把工具调用放进正文的 DSML 变体（重复全角分隔符、零宽字符、孤立 invoke、`arguments` / `input` 包装及宽松 tool 代码围栏）。标准 `tool_calls` 仍优先，正文里的 DSML 标记不会再当最终答复展示。
@@ -19,6 +23,12 @@
 
 - 参考 MCP TypeScript SDK 的 stdio 测试，补上“无换行 stdout 超上限必须拒绝并杀 server”和“helper 继承 stdio 时 dispose 必须销毁父侧管道”；后者先红后修，`electron/mcp/client.ts` 现在显式销毁 stdin/stdout/stderr，避免残留 helper 钉住宿主事件循环。
 - 参考 Gemini CLI 的 shell 执行测试，补上 CLI 智能体异步 spawn 失败必须以 failed 终态收口；参考 Playwright 的 Electron 主进程测试，补上 preload 运行时桥的命名暴露、参数转发、receipt 默认不复跑和事件解绑。生产行为缺口仅 MCP 管道释放一处。
+
+### 测试（对照 Codex CLI 的 apply-patch 测试集补 8 条 · 2026-11-26）
+
+- 直接对照 Codex `codex-rs/apply-patch/tests/suite/tool.rs` 的 17 个可移植用例跑本项目真实实现：11 条同口径通过；4 条是刻意的行尾差异（本项目统一 LF、Add 不补尾换行）；2 条是设计口径差异（Add 拒绝覆盖已存在文件、不支持文件移动）。
+- 补进 `src/chat-tool-runner.test.ts` 8 条：多 hunk 顺序、重复行保序、上下文缺失不改盘、空补丁 / 空 Update 段、Delete 缺失、Add 已存在拒绝、`*** Move to:` 明确拒绝、CRLF 规范化为 LF。用例数 3295 → 3303（文件数仍 111，`site-baseline` 仍 126 目标 / 3375 位点）。
+- 顺带修一处误导性错误信息：`*** Move to:` 原来报「不是合法的补丁行」，模型会去重写整段补丁；现在明确提示「暂不支持文件移动，请改用 Add File + Delete File」。
 
 ### 修复（测试并发配置未生效 + MCP 超时重启用例偶发红 · 2026-11-25）
 

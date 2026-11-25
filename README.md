@@ -311,7 +311,7 @@ check:residue（首段，卫生预检：上一次变异运行被强杀时，活�
   同批还校验 **`EQUIVALENT_SITES` 每一条都还能匹配到真实位点**（`(算子, 行号)` 逐条比对，复用门禁
   自己的 `findSites`）：失效条目豁免的是空气，而漂到新行的那个位点无人认领 —— 2026-10-23 一天内
   因此红了两轮 CI（`context.ts` 221→225、`path-policy.ts` 92→94，后者直接拦住发布）
-→ vitest（2026-11-26 现跑 3295 通过 + 8 跳过，合计 3303 条，分布在 111 个有可执行用例的文件；
+→ vitest（2026-11-26 现跑 3303 通过 + 8 跳过，合计 3311 条，分布在 111 个有可执行用例的文件；
   同一条 `npm test` 由 CI 在 ubuntu + windows 两个 job 各跑一次，本文件不复制它的结论。
   ⚠️ 本机 win32 高负载下仍可能出现真进程用例红；历史落在 git-export / headless-entries /
   mutation-residue，MCP 超时重连的预算竞态已在 2026-11-25 修掉。别把一次间歇红当代码回归 ——
@@ -493,7 +493,7 @@ node scripts/probe-endpoints.cjs                        # 端点/模型探测（
   三处 zone 判据为什么故意不同、三条承重不变量、平台分支、当前的口径陷阱
 - [docs/ENGINEERING-LOG.md](docs/ENGINEERING-LOG.md) — 对内工程日志：门禁逐段数字、变异位点账、
   事故勘查与负结果全程（CHANGELOG 的历史档案版）
-- [docs/DELIVERY-HANDOFF.md](docs/DELIVERY-HANDOFF.md) — **交付收尾清单**（0.4.1 快照）：
+- [docs/DELIVERY-HANDOFF.md](docs/DELIVERY-HANDOFF.md) — **交付收尾清单**（0.4.2 快照）：
   版本与仓库状态、交付物、复跑命令、已知缺口、发布前置与本机环境注意
 - [.qoder/skills/ox-commander-dev/SKILL.md](.qoder/skills/ox-commander-dev/SKILL.md) — **给 agent 的仓库工作手册**：
   门禁逐条机制、会让门禁静默变红的行号锚点与豁免表规则、分层与放置约定、win32/POSIX 分支差异

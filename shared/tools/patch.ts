@@ -112,6 +112,17 @@ export function parsePatch(text: string): { ops: PatchFileOp[] } | { error: stri
       ops.push(current);
       continue;
     }
+    /*
+     * `*** Move to:` 是 Codex 补丁里与 Update 段配套的移动指令。本项目只做
+     * add / update / delete 子集，但必须说清是哪一种不支持：落到下面那句通用
+     * 「不是合法的补丁行」会被模型读成"补丁写坏了"，下一轮它会重写整段补丁，
+     * 而不是换成 Add + Delete 两步。2026-11-26 对照 Codex apply-patch 测试集
+     * （codex-rs/apply-patch/tests/suite/tool.rs）时发现。
+     */
+    const moveTo = /^\*\*\* Move to:\s*(.+?)\s*$/.exec(raw);
+    if (moveTo) {
+      return { error: `暂不支持文件移动（*** Move to: ${moveTo[1]}）：请改用 Add File + Delete File 两步完成` };
+    }
     if (!current) {
       // 头部之前的孤立行：补丁开头常有一句说明，跳过空行，其它当错误。
       if (raw.trim() === "") continue;

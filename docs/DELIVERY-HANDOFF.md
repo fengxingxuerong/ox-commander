@@ -1,21 +1,21 @@
-# 交付收尾清单（0.4.1 · 2026-11-12 快照）
+# 交付收尾清单（0.4.2 · 2026-11-26 快照）
 
 > 面向「这个版本到底交了什么、怎么自己验一遍、还差哪几步别人才能装上」。
 > 历史过程在 [CHANGELOG.md](../CHANGELOG.md) 与 [ENGINEERING-LOG.md](ENGINEERING-LOG.md)；
 > 本文件只放**可核对的事实与命令**。快照类数字（分支领先数 / tag / npm 状态）写于
-> 2026-11-12，变动后以命令重查，不要把快照当长期事实。
+> 2026-11-26，变动后以命令重查，不要把快照当长期事实。
 
 ## 1. 状态
 
 | 项 | 值 | 怎么核对 |
 | --- | --- | --- |
-| 版本 | `0.4.1`（`package.json` / `dist-cli/package.json` / `headless/mcp.ts` 的 `serverInfo.version` 三处一致，后者由 `src/mcp.test.ts` 钉住） | `node -p "require('./package.json').version"` |
+| 版本 | `0.4.2`（`package.json` / `dist-cli/package.json` / `headless/mcp.ts` 的 `serverInfo.version` 三处一致，后者由 `src/mcp.test.ts` 钉住） | `node -p "require('./package.json').version"` |
 | 分支 | `main`，本地提交待推（数量随收尾/推送变化，以命令为准） | `git rev-list --count origin/main..HEAD` |
-| 最新 tag / Release | 本地 `v0.4.1` 指向 `47422e6`；本轮 Unreleased 改动在该 tag 之后。远端 tag / Release 待网络恢复后核对 | `git tag -l`、`git ls-remote --tags origin v0.4.1` |
+| 最新 tag / Release | 本地 `v0.4.1` 指向 `47422e6`；`v0.4.2` 待打包验证后创建。远端 tag / Release 待网络恢复后核对 | `git tag -l`、`git ls-remote --tags origin v0.4.2` |
 | npm 包 `oxcommander` | **404 —— 从未发布** | `curl -o /dev/null -w '%{http_code}' https://registry.npmjs.org/oxcommander` |
 | CI 最近一次成功 verify | `bf5d09b`（run #201），即未推的提交之前 | GitHub `/actions/runs` |
 | 唯一验收入口 | `npm run verify`（37 段，3–11 min；本机 12 min 含一次环境假红） | `npm run verify` |
-| 门禁数字 | 3295 passed / 8 skipped；111 个文件有可执行用例；变异基线 126 目标 / 3375 处位点 | `npm run check:doc-claims` |
+| 门禁数字 | 3303 passed / 8 skipped；111 个文件有可执行用例；变异基线 126 目标 / 3375 处位点 | `npm run check:doc-claims` |
 | 文档判据 | 37 段在 README / gates.md / SKILL.md / CONTRIBUTING.md 四处声明一致 | 同上 |
 
 ## 2. 交付物
@@ -75,6 +75,11 @@ npm run mutation:audit         # 完整 site 口径逐位点审计（本机不�
 
 ## 6. 本机环境注意（Windows / WorkBuddy 沙箱）
 
+- **直接用 `./node_modules/.bin/vitest` 启动会全红**（2026-11-26 实测）：该 shim 下 vitest 把 root
+  打印成小写 `d:/…`，ESM 解析出两份模块实例，所有用例在 `describe` 处报
+  `Cannot read properties of undefined (reading 'config')`（vitest 4 已知的 Windows 盘符大小写问题）。
+  绕过：`node node_modules/vitest/vitest.mjs run <files>`（cwd 用大写盘符）。`check:doc-claims`
+  内部就是这么调的，门禁本身不受影响。
 - `vitest.config.mts` 固定 `test.maxWorkers: 4`：Vitest 优先加载它，写在 `vite.config.mts`
   的 `test` 块不会生效。`os.cpus()` 在本机虚报 20 核，缺省 19 worker 会打穿 Windows
   提交限额，症状伪装成代码回归；`check:tests-collected` 现会解析实际配置并拦住缺失/越界。
