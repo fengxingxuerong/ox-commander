@@ -35,8 +35,41 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveConfig } from "vitest/node";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Vitest 优先加载 vitest.config.*；写在 vite.config.* 里的 test.maxWorkers 不会生效。
+ * 这里解析真实配置，并临时忽略命令行式环境覆盖，确保仓库默认值本身有上限。
+ */
+async function workerLimitProblem() {
+  const override = process.env.VITEST_MAX_WORKERS;
+  delete process.env.VITEST_MAX_WORKERS;
+  try {
+    const { viteConfig } = await resolveConfig({ root: ROOT, watch: false });
+    const configured = viteConfig.test?.maxWorkers;
+    if (!Number.isInteger(configured) || configured < 1 || configured > 4) {
+      return (
+        `FAIL: Vitest 实际配置 ${viteConfig.configFile} 的 test.maxWorkers=${String(configured)}，` +
+        "必须是 1–4 的整数。请放进 vitest.config.mts；只改 vite.config.mts 不会生效。"
+      );
+    }
+    console.log(`Vitest 配置检查：${path.relative(ROOT, viteConfig.configFile)}，worker 上限 ${configured}`);
+    return null;
+  } catch (error) {
+    return `FAIL: Vitest 实际配置解析失败，收集检查的依据不可用：${String(error)}`;
+  } finally {
+    if (override === undefined) delete process.env.VITEST_MAX_WORKERS;
+    else process.env.VITEST_MAX_WORKERS = override;
+  }
+}
+
+const workerProblem = await workerLimitProblem();
+if (workerProblem !== null) {
+  console.error(workerProblem);
+  process.exit(1);
+}
 
 /** 测试文件可能出现的目录。`scripts/` 也在内：那里有用 node:test 写的验收套件。 */
 const CANDIDATE_DIRS = ["src", "shared", "electron", "headless", "scripts"];

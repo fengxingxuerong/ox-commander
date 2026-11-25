@@ -1,7 +1,7 @@
 # `npm run verify` 的逐段机制（37 段）
 
 顺序即 `package.json` 的 `verify` 串（`&&` 串联，**首段失败即中断**）。本机实测基线：EXIT 0、37 段、
-3278 通过 + 8 跳过，合计 3286 条，分布在 109 个有可执行用例的文件（2026-11-02 现跑：链首到
+3295 通过 + 8 跳过，合计 3303 条，分布在 111 个有可执行用例的文件（2026-11-26 现跑：链首到
 `mutation:baseline` 的 16 个静态段 + `npm test` + `build` + `build:headless` +
 `smoke:receipt-verify` + `smoke:receipt-regress` + `smoke:demo` 全 EXIT 0；
 整链 3–11 min，`mutation:touched` 重时历史上到过 ~20 min）；
@@ -9,7 +9,7 @@
 `safe-delete][SAFE_DELETE_BULK_CONFIRM_REQUIRED]`（宿主按单次调用累计删除数、阈值 50，
 变异阶段清台账 + vite 清 `dist/assets` 一起超线）—— 环境噪音，不是项目缺陷。
 分段跑，或对该命令加 `CODEBUDDY_SAFE_DELETE_ENABLED=0`（只关这一条命令，不动全局）。
-变异规模实物：**126 个目标** / 基线 **3356 处位点**（`node scripts/site-baseline.mjs --json` 现算，
+变异规模实物：**126 个目标** / 基线 **3375 处位点**（`node scripts/site-baseline.mjs --json` 现算，
 与 `mutation-check.mjs` 里的 `TARGETS` 与 `SITE_BASELINE` 同一口径 —— 本文件与 README 里这两个数
 都由 `check:doc-claims` 对实物核，不再靠手抄）。
 注意这个头条数此前被"测试文件互相 import"**虚报过 28 条**（见 `check:tests-collected` 一节）：2026-09-25 同日出现的 1020 / 1033 都是虚高，别拿它们当基线。
@@ -41,7 +41,7 @@ SKILL.md 里同时存在 20 / 19 / 23 三种声明）。从今起这件事由 `c
 | 7 | `check:packaged-paths` | `scripts/check-packaged-paths.mjs` | 打包后必坏的读路径判定 |
 | 8 | `check:masker` | `scripts/masker-selftest.mjs` | 从 `mutation-check.mjs` 抠函数失败 → **exit 2** |
 | 8b | `check:workbuddy-bridge` | `scripts/workbuddy-bridge-selftest.mjs`：桥的沙箱判定（放行谁/拦谁）+ `writeFiles` 的**整批原子性**，口径对齐平台 `shared/glob.ts → isPathInZone` | 判松（放行 zone 外写入）/ 判严（合法交付被判越权）→ 红。2026-10-15 桥缺 `z.` 前缀规则，zone 取"文件名级"粒度（`src/parse`）时契约字面路径 `src/parse.js` 被判越权；同日到位的第二个洞：边校验边写 ⇒ 一批里第二份越权时第一份已落盘，而 `failed` 不带文件清单，平台的 `revert-batch` 看不到那半个文件。按锚点抠函数注入 `path`/`fs`，72 例（判定 22 例 × 宿主/POSIX 两视图 + 两宿主同理由差分 + 写入 6 例）。**第三遍差分是 2026-10-15 补的**：桥原先用 `path.isAbsolute` 判绝对路径，那玩意儿随宿主变 —— win32 上 `D:/evil/x.js` 报“拒绝绝对路径”，Linux 上它不算绝对路径，于是掉进 zone 判定报成“越权”，本机 27 例全绿而 CI 的 ubuntu 那格当场红 2 条；现在把 `path.posix` 视图注进同一份判定代码就地复现，宿主分叉在本机就红，不必等推送 |
-| 9 | `check:tests-collected` | `scripts/check-tests-collected.mjs` | 盘上有但 vitest 不收集的测试文件 → 红；**收集不到任何文件也红**；**测试文件互相 import 也红**（被 import 的那份会连带执行 ⇒ 同一批用例注册两次，`Tests N` 虚报。2026-09-25 实测虚高 28：1033 报成、真值 1005。共享夹具住 `src/__fakes__/`） |
+| 9 | `check:tests-collected` | `scripts/check-tests-collected.mjs` | 盘上有但 vitest 不收集的测试文件 → 红；**收集不到任何文件也红**；**测试文件互相 import 也红**（被 import 的那份会连带执行 ⇒ 同一批用例注册两次，`Tests N` 虚报。2026-09-25 实测虚高 28：1033 报成、真值 1005。共享夹具住 `src/__fakes__/`）；**实际 `test.maxWorkers` 缺失或越界也红** |
 | 10 | `check:ipc-channels` | `scripts/check-ipc-channels.mjs`：preload 引用的通道 ⇔ `ipcMain.handle` 注册的通道 | 悬空通道（一调就 reject）→ 红；注册了但没暴露（**静默不可用**）→ 红；同通道 invoke/handle 两次 → 红；**任一侧解析为空也红**（解析失配当通过 = 永远绿的摆设）。反向注入 6/6 |
 | 11 | `check:mutation-targets` | `scripts/check-mutation-targets.mjs`：本次改动的生产文件必须已在 `TARGETS` 或显式豁免里 | 漏挂 → 红。漏挂的文件**不参与**变异统计，那个 PASS 对它没有含义（2026-10-05 三个漏挂文件入表后一次暴露 9 处存活位点）。反向注入 4/4 |
 | 12 | `check:doc-claims` | `scripts/check-doc-claims.mjs --selftest`：本表 / README / SKILL.md / `CONTRIBUTING.md`（2026-10-31 补入）里那几个数字对**实物**（`package.json` 的段数、`vitest list` 的收集数） | 段数任一处不等 → 红；链里某段在两处清单都没行 → 红；声明的用例数 ≠ 现跑收集数 → 红；**读不到声明也红**（措辞改了却不匹配 = 门禁空转）。36 例判据自测 |
@@ -211,6 +211,9 @@ async 门面（`text()` / `json()` / `chat()`）。
   一旦与 vitest 的真实行为分叉，这道门禁查的就不是它声称在查的东西。代价是 ~6s（spawn 一个 vitest）
 - **`vitest list` 失败或产出空集合 → FAIL**（不是"没有未收集项"）：收集过程坏了却报绿，
   是"基线失败被静默容忍"的同一类空转
+- **实际加载的 `test.maxWorkers` 必须是 1–4 的整数**：Vitest 优先加载 `vitest.config.*`，
+  写在 `vite.config.*` 的 `test` 块不会生效。门禁用 `vitest/node` 的 `resolveConfig` 解析真实配置，
+  并临时忽略 `VITEST_MAX_WORKERS` 覆盖，检查仓库默认值本身
 - 与 `check:scripts-wired` 同族：那边抓"写好的脚本没接进入口"，这边抓"写好的测试没进收集范围"
 - **同族反向缺陷（2026-09-25 补）**：测试文件**互相 import**。被 import 的那份会连带执行它的
   `describe/it`，于是同一批用例注册两次 —— 报出来的 `Tests N` 与"每个文件几行"都不再可信。
@@ -222,6 +225,8 @@ async 门面（`text()` / `json()` / `chat()`）。
 
 ## `npm test`（vitest）
 
+- `test.maxWorkers: 4` 固定在 `vitest.config.mts`；本机 `os.cpus()` 虚报 20 核，缺省 19 worker
+  会打穿 Windows 提交限额。`vite.config.mts` 里的 `test` 块不会生效
 - include 为 `src/**/*.test.{ts,tsx}`、`shared/**/*.test.ts`、`electron/**/*.test.ts`、**`headless/**/*.test.ts`**
   （最后一项 2026-09-25 补上；此前 `coverage.include` 含 `headless/**` 而 include 不含 →
   往 headless 加测试会"不执行但计入覆盖率"）。`scripts/*.test.js` 仍不被收集，靠 `check:tests-collected` 的 ACCEPTED 兜住

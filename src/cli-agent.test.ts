@@ -69,6 +69,15 @@ describe("CliAgentAdapter", () => {
     expect(await missing.probe()).toBe(false);
   });
 
+  it("dispatch 遇到异步 spawn 错误时以 failed 终态收口", async () => {
+    const adapter = cli([], { command: "ox-missing-binary-xyz" });
+    const handle = await adapter.dispatch(payload());
+    const events = await drainEvents(adapter, handle);
+    expect(events.at(-1)?.kind).toBe("failed");
+    expect(events.map((e) => e.text).join("\n")).toContain("启动失败");
+    expect((await adapter.lastResult(handle))?.status).toBe("failed");
+  });
+
   it("streams stdout as log events and completes on exit code 0", async () => {
     const adapter = cli(["-e", "console.log('line one');console.log('line two')"]);
     const handle = await adapter.dispatch(payload());

@@ -464,6 +464,10 @@ export class McpClient {
     child.removeAllListeners("close");
     child.removeAllListeners("error");
     killTree(child);
+    // helper 继承 stdio 时，子进程退出不会自动关闭父侧管道。
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
   }
 
   private recordFailure(reason: string): void {

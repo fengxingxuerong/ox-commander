@@ -11,11 +11,11 @@
 | --- | --- | --- |
 | 版本 | `0.4.1`（`package.json` / `dist-cli/package.json` / `headless/mcp.ts` 的 `serverInfo.version` 三处一致，后者由 `src/mcp.test.ts` 钉住） | `node -p "require('./package.json').version"` |
 | 分支 | `main`，本地提交待推（数量随收尾/推送变化，以命令为准） | `git rev-list --count origin/main..HEAD` |
-| 最新 tag / Release | `v0.4.0`（2026-10-28，带 Windows + Linux 安装包）；**`v0.4.1` 未打** | `git tag -l`、GitHub `/releases` |
+| 最新 tag / Release | 本地 `v0.4.1` 指向 `47422e6`；本轮 Unreleased 改动在该 tag 之后。远端 tag / Release 待网络恢复后核对 | `git tag -l`、`git ls-remote --tags origin v0.4.1` |
 | npm 包 `oxcommander` | **404 —— 从未发布** | `curl -o /dev/null -w '%{http_code}' https://registry.npmjs.org/oxcommander` |
 | CI 最近一次成功 verify | `bf5d09b`（run #201），即未推的提交之前 | GitHub `/actions/runs` |
 | 唯一验收入口 | `npm run verify`（37 段，3–11 min；本机 12 min 含一次环境假红） | `npm run verify` |
-| 门禁数字 | 3278 passed / 8 skipped；109 个文件有可执行用例；变异基线 126 目标 / 3356 处位点 | `npm run check:doc-claims` |
+| 门禁数字 | 3295 passed / 8 skipped；111 个文件有可执行用例；变异基线 126 目标 / 3375 处位点 | `npm run check:doc-claims` |
 | 文档判据 | 37 段在 README / gates.md / SKILL.md / CONTRIBUTING.md 四处声明一致 | 同上 |
 
 ## 2. 交付物
@@ -75,11 +75,11 @@ npm run mutation:audit         # 完整 site 口径逐位点审计（本机不�
 
 ## 6. 本机环境注意（Windows / WorkBuddy 沙箱）
 
-- `vite.config.mts` 固定 `test.maxWorkers: 4`：`os.cpus()` 在本机虚报 20 核，默认 19 worker
-  会打穿 Windows 提交限额，症状伪装成代码回归。
-- **全量单测在本机偶发假红**：同一份代码连跑 3 次 `npm test`（4 并发）为 1 红 2 绿，
-  三次红的用例各不相同（真 spawn / 真 git / 本地 HTTP），对应文件单跑均绿；
-  `--maxWorkers=2` 连跑 2 次全绿。这是本机沙箱的资源调度问题，不是代码缺陷。
+- `vitest.config.mts` 固定 `test.maxWorkers: 4`：Vitest 优先加载它，写在 `vite.config.mts`
+  的 `test` 块不会生效。`os.cpus()` 在本机虚报 20 核，缺省 19 worker 会打穿 Windows
+  提交限额，症状伪装成代码回归；`check:tests-collected` 现会解析实际配置并拦住缺失/越界。
+- **全量单测在本机高负载下仍可能出现真进程用例红**：历史三次分别落在真 spawn / 真 git /
+  本地 HTTP，对应文件单跑均绿；MCP 超时重连的 500ms 预算竞态已在 2026-11-25 修掉。
   本机要稳定复跑：`VITEST_MAX_WORKERS=2 npm run verify`（环境变量覆盖配置，不改仓库）。
 - 宿主 safe-delete bulk guard（`CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=50`，按 turn 累计）
   会拦 vite 的 `emptyOutDir`，表现为 `build` 段假红。处置：先把 `dist/` / `dist-cli/`

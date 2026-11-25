@@ -48,7 +48,7 @@ export function extractToolBlocks(text: string): string[] {
   // 围栏从 TOOL_FENCE 派生：标签串在一个地方登记，改名字不会只改成一半
   // （一半改成 prose 里的 <tool_call>，另一半还按旧围栏解析 —— 那种漂移
   //  表现为"模型明明给了调用，平台说没给"，最难归因）。
-  const fenceRe = new RegExp("```" + TOOL_FENCE + "\\s*\\n?([\\s\\S]*?)\\n?```", "g");
+  const fenceRe = new RegExp("```" + TOOL_FENCE + "\\s*\\n?([\\s\\S]*?)\\n?```", "gi");
   for (let m = fenceRe.exec(text); m !== null; m = fenceRe.exec(text)) out.push(m[1]);
   const tagRe = new RegExp("<" + TOOL_FENCE + "_call>([\\s\\S]*?)</" + TOOL_FENCE + "_call>", "g");
   for (let m = tagRe.exec(text); m !== null; m = tagRe.exec(text)) out.push(m[1]);
@@ -108,7 +108,7 @@ export function parseToolTurn(text: string, opts: { extraSpecs?: readonly Dynami
     }
   }
   const stripped = text
-    .replace(/```tool\s*\n?[\s\S]*?\n?```/g, "")
+    .replace(/```\s*tool\s*\n?[\s\S]*?\n?```/gi, "")
     .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
     .trim();
   return { text: stripped, calls, problems };

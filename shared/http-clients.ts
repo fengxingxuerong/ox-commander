@@ -338,27 +338,87 @@ export function toOpenAiMessages(messages: readonly ChatMessage[]): Array<Record
   });
 }
 
-/** 解析 OpenAI 兼容响应里的 tool_calls。参数不是合法 JSON 时抛畸形响应错。 */
-export function parseOpenAiToolCalls(raw: unknown): ToolCall[] {
-  const list = (raw as { tool_calls?: unknown } | undefined)?.tool_calls;
-  if (!Array.isArray(list) || list.length === 0) return [];
-  const out: ToolCall[] = [];
-  for (const item of list) {
-    const call = item as { id?: string; function?: { name?: string; arguments?: string } };
-    const id = typeof call.id === "string" ? call.id : `t-${out.length + 1}`;
-    const name = call.function?.name;
-    if (typeof name !== "string") continue;
-    const rawArgs = call.function?.arguments ?? "{}";
-    let args: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(rawArgs);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
-    } catch {
-      throw new MalformedResponseError(`工具调用 ${name} 的 arguments 不是合法 JSON：${rawArgs.slice(0, 80)}`);
+function decodeXmlText(value: string): string {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** DeepSeek V4 系端点偶尔把 DSML 工具调用泄漏进 content；在客户端边界还原成标准 tool_calls。 */
+export function parseDsmlToolCalls(content: string): { calls: ToolCall[]; text: string } {
+  const normalized = content.replace(/\u200b/g, "");
+  const invokeRe = /<｜+DSML｜+\s*invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/｜+DSML｜+\s*invoke>/g;
+  const paramRe = /<｜+DSML｜+\s*parameter\s+name="([^"]+)"(?:\s+string="([^"]*)")?\s*>([\s\S]*?)<\/｜+DSML｜+\s*parameter>/g;
+  const calls: ToolCall[] = [];
+  let text = normalized;
+  for (const match of normalized.matchAll(invokeRe)) {
+    const name = decodeXmlText(match[1]);
+    let args: Record<string, unknown> | unknown[] = {};
+    for (const param of match[2].matchAll(paramRe)) {
+      const key = decodeXmlText(param[1]);
+      const raw = decodeXmlText(param[3]);
+      if (param[2] === "true") {
+        args[key] = raw;
+        continue;
+      }
+      try {
+        args[key] = JSON.parse(raw) as unknown;
+      } catch {
+        args[key] = raw;
+      }
     }
-    out.push({ id, name: name as ToolCall["name"], args });
+    const wrapped = args.arguments ?? args.input;
+    if (Object.keys(args).length === 1) {
+      if (typeof wrapped === "string") {
+        try {
+          const parsed = JSON.parse(wrapped) as unknown;
+          if (parsed !== null && typeof parsed === "object") args = parsed as Record<string, unknown> | unknown[];
+        } catch {
+          // 不是 JSON 包装时保留原参数，交给工具 schema 校验给出可读原因。
+        }
+      } else if (wrapped !== null && typeof wrapped === "object" && !Array.isArray(wrapped)) {
+        args = wrapped as Record<string, unknown>;
+      }
+    }
+    if (Array.isArray(args)) args = { input: args };
+    calls.push({ id: `dsml-${calls.length + 1}`, name, args });
   }
-  return out;
+  if (calls.length > 0) {
+    text = text
+      .replace(/<｜+DSML｜+\s*(?:tool_calls|toolcalls|calls|tool)\s*>[\s\S]*?<\/｜+DSML｜+\s*(?:tool_calls|toolcalls|calls|tool)\s*>/g, "")
+      .replace(invokeRe, "")
+      .trim();
+  }
+  return { calls, text };
+}
+
+/** 解析 OpenAI 兼容响应里的 tool_calls；没有标准字段时兼容 DSML content。 */
+export function parseOpenAiToolCalls(raw: unknown): ToolCall[] {
+  const object = raw as { content?: unknown; tool_calls?: unknown } | undefined;
+  const list = object?.tool_calls;
+  if (Array.isArray(list) && list.length > 0) {
+    const out: ToolCall[] = [];
+    for (const item of list) {
+      const call = item as { id?: string; function?: { name?: string; arguments?: string } };
+      const id = typeof call.id === "string" ? call.id : `t-${out.length + 1}`;
+      const name = call.function?.name;
+      if (typeof name !== "string") continue;
+      const rawArgs = call.function?.arguments ?? "{}";
+      let args: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(rawArgs);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+      } catch {
+        throw new MalformedResponseError(`工具调用 ${name} 的 arguments 不是合法 JSON：${rawArgs.slice(0, 80)}`);
+      }
+      out.push({ id, name: name as ToolCall["name"], args });
+    }
+    return out;
+  }
+  return typeof object?.content === "string" ? parseDsmlToolCalls(object.content).calls : [];
 }
 
 export class OpenAiCompatibleClient extends BaseHttpLlmClient {
@@ -431,12 +491,14 @@ export class OpenAiCompatibleClient extends BaseHttpLlmClient {
       throw new MalformedResponseError(`输出因长度限制被截断（finish_reason=length）：${(raw.content ?? "").slice(0, 80)}`);
     }
     const toolCalls = parseOpenAiToolCalls(raw);
+    const rawContent = typeof raw.content === "string" ? raw.content : "";
+    const content = toolCalls.length > 0 ? parseDsmlToolCalls(rawContent).text : rawContent;
     // Some reasoning models put the answer in reasoning_content and leave content empty.
     const reasoning = (raw.reasoning_content ?? "").trim();
-    const content = (raw.content ?? "").trim() !== "" ? (raw.content ?? "") : (raw.reasoning_content ?? "");
+    const answer = content.trim() !== "" ? content : (reasoning ?? "");
     const usage = data.usage as { total_tokens?: number } | undefined;
     return {
-      content,
+      content: answer,
       provider: this.config.id,
       model: String(data.model ?? this.config.defaultModel),
       usageTokens: usage?.total_tokens,
@@ -474,7 +536,8 @@ export class OpenAiCompatibleClient extends BaseHttpLlmClient {
       return null;
     }
     const out = reader.finish();
-    if (out.text === "" && out.reasoning === "" && out.toolCalls.length === 0) {
+    const dsml = parseDsmlToolCalls(out.text);
+    if (out.text === "" && out.reasoning === "" && out.toolCalls.length === 0 && dsml.calls.length === 0) {
       // 一个字都没有：多半是端点把 `stream` 当未知字段忽略、或直接回了整段 JSON。
       // 不当作"空回复"交出去 —— 退回整段请求，让真实结果说话。
       this.streamUnsupported = true;
@@ -483,8 +546,10 @@ export class OpenAiCompatibleClient extends BaseHttpLlmClient {
     if (out.finishReason === "length") {
       throw new MalformedResponseError(`输出因长度限制被截断（finish_reason=length）：${out.text.slice(0, 80)}`);
     }
-    const toolCalls = openAiCallsFromFragments(out.toolCalls);
-    const content = out.text.trim() !== "" ? out.text : out.reasoning;
+    const standardCalls = openAiCallsFromFragments(out.toolCalls);
+    const toolCalls = standardCalls.length > 0 ? standardCalls : dsml.calls;
+    const visibleText = dsml.calls.length > 0 ? dsml.text : out.text;
+    const content = visibleText.trim() !== "" ? visibleText : out.reasoning;
     return {
       content,
       provider: this.config.id,

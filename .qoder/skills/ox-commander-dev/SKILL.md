@@ -39,6 +39,8 @@ description: 在 OxCommander 仓库（多智能体编排平台：Electron 桌面
   改完代码顺手清对应条目；`check:unwired` 有 `--list` 可维护。别复制出重复键（Map 字面量会静默覆盖）。
 - **新导出必须有"生产代码"调用者**：`check:unwired` 不认测试文件（既不算导出者也不算消费者），
   只被测试用到的新 `export function/const/class` 必红。要么接到生产路径，要么进 `ACCEPTED` 并写理由。
+- **Vitest 配置只认 `vitest.config.*`**：同时存在 `vite.config.*` 时前者优先；`test.maxWorkers`
+  必须写在 `vitest.config.mts`，`check:tests-collected` 会解析实际配置并拦住缺失/越界。
 - **新 `scripts/*.mjs|.cjs` 必须接线**：入口只认 package.json 里引用的脚本，边是"被可达脚本的文本包含脚本名"
   （注释里提一句就算边，`docs/*.md` 不算）。没接线就红。
 - **别在注释/字符串里留裸算子字面量**（`&&`、`||`、`===`、`!==`、`continue`、`return false`）。

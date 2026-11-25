@@ -1077,7 +1077,7 @@ const SITE_BASELINE = {
   "shared/github-issue.ts": 1,
   "shared/glob.ts": 25,
   "shared/graph.ts": 8,
-  "shared/http-clients.ts": 137,
+  "shared/http-clients.ts": 156,
   "shared/llm-client.ts": 15,
   "shared/mcp.ts": 101,
   "shared/page-smoke.ts": 17,

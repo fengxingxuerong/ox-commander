@@ -11,7 +11,7 @@
 
 > **别的编排器给你 N 份 diff 让你挑；OxCommander 交付一份过了门禁的。**
 >
-> 判错逻辑本身被**逐位点**证明过：当前在册 **126 个目标** / 基线 **3356 处位点**。
+> 判错逻辑本身被**逐位点**证明过：当前在册 **126 个目标** / 基线 **3375 处位点**。
 > **全量** site 审计由 CI 的 `mutation (site, tier …)` 三个分片 job 每次 push 跑（Linux，片内 `--jobs=1` 串行）：
 > tier 1 单片 + tier 2 轮转两片。2026-10-16 修掉一处**分片假象** —— `--tier` 此前实现为 `t.tier <= N`，
 > 于是 `--tier=2` 那片实际跑的是**全部「73」个目标（该次当时的在册数）**（含 33 个 tier 1），run #153 的 tier1 23.4 min / tier2 54.8 min
@@ -289,7 +289,8 @@ check:residue（首段，卫生预检：上一次变异运行被强杀时，活�
   `path.isAbsolute` 的宿主分叉。72 例按锚点抠函数注入 `path`/`fs` 跑，其中判定用例在宿主视图与
   `path.posix` 视图上各跑一遍并逐条要求理由一致）
 → check:tests-collected（盘上有、但 vitest 根本不收集的测试文件 → FAIL；
-  vitest 收集不到任何文件也 FAIL —— 收集过程坏了不许报绿）
+  vitest 收集不到任何文件也 FAIL —— 收集过程坏了不许报绿；
+  实际加载的 `test.maxWorkers` 缺失或超出 1–4 也 FAIL）
 → check:ipc-channels（preload 引用的通道 ⇔ `ipcMain.handle` 注册的通道，两个方向的漂移都拦；
   一侧解析为空也 FAIL —— 解析失配当通过就等于一道永远绿的摆设）
 → check:mutation-targets（改过的生产文件既不在变异 `TARGETS` 也不在显式豁免里 → FAIL。
@@ -310,11 +311,12 @@ check:residue（首段，卫生预检：上一次变异运行被强杀时，活�
   同批还校验 **`EQUIVALENT_SITES` 每一条都还能匹配到真实位点**（`(算子, 行号)` 逐条比对，复用门禁
   自己的 `findSites`）：失效条目豁免的是空气，而漂到新行的那个位点无人认领 —— 2026-10-23 一天内
   因此红了两轮 CI（`context.ts` 221→225、`path-policy.ts` 92→94，后者直接拦住发布）
-→ vitest（2026-11-02 现跑 3278 通过 + 8 跳过，合计 3286 条，分布在 109 个有可执行用例的文件；
+→ vitest（2026-11-26 现跑 3295 通过 + 8 跳过，合计 3303 条，分布在 111 个有可执行用例的文件；
   同一条 `npm test` 由 CI 在 ubuntu + windows 两个 job 各跑一次，本文件不复制它的结论。
-  ⚠️ 本机 win32 上**间歇**出现真进程用例红，集中在 git-export / headless-entries /
-  mutation-residue 三个文件，原因是宿主阻断子进程 stdio 管道（`spawnSync EBUSY`）而不是判据坏；
-  2026-10-13 本机这三个文件全绿。别把间歇红当本地基线 —— 判据是当场重跑那三个文件看是否复现。
+  ⚠️ 本机 win32 高负载下仍可能出现真进程用例红；历史落在 git-export / headless-entries /
+  mutation-residue，MCP 超时重连的预算竞态已在 2026-11-25 修掉。别把一次间歇红当代码回归 ——
+  先重跑当次失败文件，必要时用 `VITEST_MAX_WORKERS=2` 降并发复跑。默认 4 worker 的上限写在
+  真正生效的 `vitest.config.mts`，不是 `vite.config.mts`。
   真实 API smoke 由 OX_SMOKE=1 + SENSENOVA_API_KEY 门控，默认跳过）
 → mutation:quick（tier 1 目标，每目标 1 个 aggregate 变异——最弱档，别读成"变异全过"）
 → vite build + tsc headless 构建

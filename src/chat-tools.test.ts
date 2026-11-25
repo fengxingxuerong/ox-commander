@@ -42,6 +42,7 @@ import {
 } from "../shared/chat-events";
 import {
   parseAnthropicToolCalls,
+  parseDsmlToolCalls,
   parseOpenAiToolCalls,
   toAnthropicMessages,
   toAnthropicTools,
@@ -220,6 +221,12 @@ describe("文本协议（protocol）", () => {
     expect(parsed.calls).toEqual([{ id: "t-1", name: "read_file", args: { path: "a.ts" } }]);
     expect(parsed.text).toBe("说明一下");
     expect(parsed.problems).toEqual([]);
+  });
+
+  it("围栏标签与 JSON 之间换行也能识别，块外正文保留", () => {
+    const parsed = parseToolTurn('先看\n```tool\n{"tool":"read_file","arguments":{"path":"a.ts"}}\n```\n收尾');
+    expect(parsed.calls).toEqual([{ id: "t-1", name: "read_file", args: { path: "a.ts" } }]);
+    expect(parsed.text).toBe("先看\n\n收尾");
   });
 
   it("数组块 → 多个调用，id 递增", () => {
@@ -700,6 +707,92 @@ describe("端点侧工具映射（http-clients）", () => {
       tool_calls: [{ id: "call-9", function: { name: "run_command", arguments: '{"command":"npm","args":["test"]}' } }],
     });
     expect(calls).toEqual([{ id: "call-9", name: "run_command", args: { command: "npm", args: ["test"] } }]);
+  });
+
+  it("DSML content：字符串原样、结构化参数按 JSON 还原，并从正文剥离调用块", () => {
+    const content = [
+      '先看目录',
+      '<｜DSML｜tool_calls>',
+      '<｜DSML｜invoke name="list_dir">',
+      '<｜DSML｜parameter name="path" string="true">.</｜DSML｜parameter>',
+      '<｜DSML｜parameter name="depth" string="false">2</｜DSML｜parameter>',
+      '</｜DSML｜invoke>',
+      '<｜DSML｜invoke name="read_file">',
+      '<｜DSML｜parameter name="path" string="true">src/a&amp;b.ts</｜DSML｜parameter>',
+      '</｜DSML｜invoke>',
+      '</｜DSML｜tool_calls>',
+    ].join("\n");
+    const parsed = parseDsmlToolCalls(content);
+    expect(parsed.text).toBe("先看目录");
+    expect(parsed.calls).toEqual([
+      { id: "dsml-1", name: "list_dir", args: { path: ".", depth: 2 } },
+      { id: "dsml-2", name: "read_file", args: { path: "src/a&b.ts" } },
+    ]);
+    expect(parseOpenAiToolCalls({ content })).toEqual(parsed.calls);
+  });
+
+  it("DSML 缺外层 tool_calls 时仍识别完整 invoke；普通正文不受影响", () => {
+    const orphan = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseOpenAiToolCalls({ content: orphan })).toEqual([
+      { id: "dsml-1", name: "read_file", args: { path: "a.ts" } },
+    ]);
+    expect(parseDsmlToolCalls("普通正文").calls).toEqual([]);
+    expect(parseDsmlToolCalls("普通正文").text).toBe("普通正文");
+  });
+
+  it("DSML 容忍重复全角竖线、标签间空格和 arguments 包装", () => {
+    const content = '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="list_dir"><｜｜DSML｜｜ parameter name="arguments" string="false">{"path":".","depth":2}</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke></｜｜DSML｜｜ calls>';
+    const parsed = parseDsmlToolCalls(content);
+    expect(parsed.calls).toEqual([{ id: "dsml-1", name: "list_dir", args: { path: ".", depth: 2 } }]);
+    expect(parsed.text).toBe("");
+  });
+
+  it("DSML 包装参数为 null、数组或坏 JSON 时保留原值，交给 schema 拒绝", () => {
+    for (const raw of ["null", "{bad"]) {
+      const content = `<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="true">${raw}</｜DSML｜parameter></｜DSML｜invoke>`;
+      expect(parseDsmlToolCalls(content).calls[0]?.args).toEqual({ input: raw });
+    }
+    const arrayWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">[]</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(arrayWrapper).calls[0]?.args).toEqual({ input: [] });
+    const objectWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">null</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(objectWrapper).calls[0]?.args).toEqual({ input: null });
+    const quotedNull = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="true">null</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(quotedNull).calls[0]?.args).toEqual({ input: "null" });
+    const numericWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">42</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(numericWrapper).calls[0]?.args).toEqual({ input: 42 });
+    const booleanWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">true</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(booleanWrapper).calls[0]?.args).toEqual({ input: true });
+    const stringWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">"text"</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(stringWrapper).calls[0]?.args).toEqual({ input: "text" });
+    const zeroWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">0</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(zeroWrapper).calls[0]?.args).toEqual({ input: 0 });
+    const emptyStringWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">""</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(emptyStringWrapper).calls[0]?.args).toEqual({ input: "" });
+    const falseWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">false</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(falseWrapper).calls[0]?.args).toEqual({ input: false });
+    const nullStringWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="true">null</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(nullStringWrapper).calls[0]?.args).toEqual({ input: "null" });
+    const nullObjectWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">null</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(nullObjectWrapper).calls[0]?.args).toEqual({ input: null });
+    const arrayObjectWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="false">[1,2]</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(arrayObjectWrapper).calls[0]?.args).toEqual({ input: [1, 2] });
+    const objectStringWrapper = '<｜DSML｜invoke name="read_file"><｜DSML｜parameter name="input" string="true">{"path":"a.ts"}</｜DSML｜parameter></｜DSML｜invoke>';
+    expect(parseDsmlToolCalls(objectStringWrapper).calls[0]?.args).toEqual({ path: "a.ts" });
+  });
+
+  it("DSML 标签里的零宽字符不会让工具调用泄漏成正文", () => {
+    const content = '<\u200b｜DSML｜ calls><\u200b｜DSML｜ invoke name="list_dir"><\u200b｜DSML｜ parameter name="path" string="true">.<\u200b/｜DSML｜ parameter></\u200b｜DSML｜ invoke></｜DSML｜ calls>';
+    const parsed = parseDsmlToolCalls(content);
+    expect(parsed.calls).toEqual([{ id: "dsml-1", name: "list_dir", args: { path: "." } }]);
+    expect(parsed.text).toBe("");
+  });
+
+  it("标准 OpenAI tool_calls 优先于 content 里的 DSML", () => {
+    const dsml = '<｜DSML｜tool_calls><｜DSML｜invoke name="list_dir"></｜DSML｜invoke></｜DSML｜tool_calls>';
+    expect(parseOpenAiToolCalls({
+      content: dsml,
+      tool_calls: [{ id: "call-1", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }],
+    })).toEqual([{ id: "call-1", name: "read_file", args: { path: "a.ts" } }]);
   });
 
   it("解析 OpenAI 的 tool_calls：arguments 非法 JSON 时抛畸形响应（不是静默当空参数）", () => {

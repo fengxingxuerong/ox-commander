@@ -10,7 +10,20 @@
 
 ## [Unreleased]
 
-（暂无未发布改动；2026-11-12 的三处交付收尾已并入下面的 0.4.1，随同一个 tag 发布。）
+### 兼容（真实 Bailu OpenAI 兼容接口与 DSML 工具调用 · 2026-11-26）
+
+- 用 `bailu-2.8` 实测 `/models`、`/chat/completions`、SSE 流式和标准 `tool_calls`；同时兼容把工具调用放进正文的 DSML 变体（重复全角分隔符、零宽字符、孤立 invoke、`arguments` / `input` 包装及宽松 tool 代码围栏）。标准 `tool_calls` 仍优先，正文里的 DSML 标记不会再当最终答复展示。
+- 真实多智能体全链已用第二把可用 Key 跑通：实现与测试按依赖分批执行，2 条契约探针缺失 0，交付凭据为 `delivered / verified=true`。第一把 Key 被供应商以“不同 IP 过多”返回 403，未绕过；两把 Key 均未写入仓库、快照或日志。新增兼容位点 156/156 全部被变异测试杀死。
+
+### 测试（参考同类开源测试补强 6 条 · 2026-11-25）
+
+- 参考 MCP TypeScript SDK 的 stdio 测试，补上“无换行 stdout 超上限必须拒绝并杀 server”和“helper 继承 stdio 时 dispose 必须销毁父侧管道”；后者先红后修，`electron/mcp/client.ts` 现在显式销毁 stdin/stdout/stderr，避免残留 helper 钉住宿主事件循环。
+- 参考 Gemini CLI 的 shell 执行测试，补上 CLI 智能体异步 spawn 失败必须以 failed 终态收口；参考 Playwright 的 Electron 主进程测试，补上 preload 运行时桥的命名暴露、参数转发、receipt 默认不复跑和事件解绑。生产行为缺口仅 MCP 管道释放一处。
+
+### 修复（测试并发配置未生效 + MCP 超时重启用例偶发红 · 2026-11-25）
+
+- Vitest 实际优先加载 `vitest.config.mts`；此前 `test.maxWorkers: 4` 写在 `vite.config.mts`，本机解析结果一直是 `maxWorkers=undefined`，20 核仍会开 19 个 worker。现在把上限移入真正生效的配置，并由 `check:tests-collected` 解析实际配置；缺失或超出 1–4 直接 FAIL。旧状态已实测被新门禁拦下。
+- `src/mcp-client.test.ts` 的“超时杀 server、下一次调用重连”用例，原来握手、500ms 超时触发、重连握手共用 500ms 预算，全量并发下偶发把重连判超时。现在先用 5s 预算连接，只把 `hang` 调用切到 500ms，再等旧子进程确实退出、用 5s 预算验证新进程可用；生产代码零改动。延迟杀进程的反向注入会红，恢复后通过。
 
 ## [0.4.1] — 2026-11-09
 

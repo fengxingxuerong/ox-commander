@@ -33,6 +33,29 @@ describe("OpenAiCompatibleClient", () => {
     expect("toolCalls" in res).toBe(false);
   });
 
+  it("DSML content 还原成 ToolCall，并从可见正文里剥离标记", async () => {
+    const content = '<｜DSML｜tool_calls><｜DSML｜invoke name="read_file"><｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>';
+    const client = new OpenAiCompatibleClient(getProvider("deepseek"), "k", (async () => jsonResponse({
+      model: "bailu-2.8",
+      choices: [{ message: { content } }],
+    })) as never);
+    const res = await client.chat(req);
+    expect(res.toolCalls).toEqual([{ id: "dsml-1", name: "read_file", args: { path: "a.ts" } }]);
+    expect(res.content).toBe("");
+  });
+
+  it("标准 tool_calls 存在时保留普通正文，不被 DSML 清理分支误伤", async () => {
+    const client = new OpenAiCompatibleClient(getProvider("deepseek"), "k", (async () => jsonResponse({
+      choices: [{ message: {
+        content: "先读取文件",
+        tool_calls: [{ id: "call-1", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }],
+      } }],
+    })) as never);
+    const res = await client.chat(req);
+    expect(res.toolCalls).toEqual([{ id: "call-1", name: "read_file", args: { path: "a.ts" } }]);
+    expect(res.content).toBe("先读取文件");
+  });
+
   it("只有 tools=native 才发 tools 字段", async () => {
     let body: Record<string, unknown> = {};
     const fake = (async (_url: string, init: RequestInit) => {
@@ -563,6 +586,29 @@ describe("OpenAiCompatibleClient · 流式", () => {
     const res = await client.chat({ ...req, onDelta: () => undefined });
     expect(res.toolCalls).toEqual([{ id: "c1", name: "read_file", args: { path: "a.ts" } }]);
     expect(res.content).toBe("");
+  });
+
+  it("流式 DSML content 还原成 ToolCall，并剥离可见正文", async () => {
+    const content = '<｜DSML｜tool_calls><｜DSML｜invoke name="read_file"><｜DSML｜parameter name="path" string="true">a.ts</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>';
+    const { fetchImpl } = recorder([() => sseResponse([textChunk(content), DONE])]);
+    const client = new OpenAiCompatibleClient(getProvider("deepseek"), "k", fetchImpl);
+    const res = await client.chat({ ...req, onDelta: () => undefined });
+    expect(res.toolCalls).toEqual([{ id: "dsml-1", name: "read_file", args: { path: "a.ts" } }]);
+    expect(res.content).toBe("");
+  });
+
+  it("流式标准 tool_calls 优先于 DSML，普通正文原样保留", async () => {
+    const dsml = '<｜DSML｜tool_calls><｜DSML｜invoke name="list_dir"></｜DSML｜invoke></｜DSML｜tool_calls>';
+    const { fetchImpl } = recorder([() => sseResponse([
+      textChunk("先读取文件"),
+      sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call-1", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }] } }] }),
+      textChunk(dsml),
+      DONE,
+    ])]);
+    const client = new OpenAiCompatibleClient(getProvider("deepseek"), "k", fetchImpl);
+    const res = await client.chat({ ...req, onDelta: () => undefined });
+    expect(res.toolCalls).toEqual([{ id: "call-1", name: "read_file", args: { path: "a.ts" } }]);
+    expect(res.content).toBe("先读取文件");
   });
 
   it("正文为空而 reasoning 有内容时用 reasoning 兜底（与整段路径一致）", async () => {

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { spawn, type ChildProcess } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   McpAbortError,
@@ -83,6 +83,10 @@ describe("McpClient · 真实 stdio 进程", () => {
     });
   });
 
+  it("stdout 无换行且超过上限时拒绝连接并杀掉 server", async () => {
+    await expect(makeClient("oversized-no-newline").connect()).rejects.toThrow(/stdout 超过/);
+  });
+
   it("工具自己的 isError 是业务失败，不触发熔断", async () => {
     const client = makeClient();
     const result = await client.callTool("fail", {});
@@ -121,14 +125,32 @@ describe("McpClient · 真实 stdio 进程", () => {
   });
 
   it("调用超时会拒绝并杀掉 server（下一次调用重新起进程）", async () => {
-    const client = makeClient("normal", { timeoutMs: 500 });
+    const children: ChildProcess[] = [];
+    const spawnTracked = ((...args: Parameters<typeof spawn>) => {
+      const child = spawn(...args);
+      children.push(child);
+      return child;
+    }) as typeof spawn;
+    const serverManifest = manifest("normal", { timeoutMs: 5_000 });
+    const client = new McpClient({ manifest: serverManifest, cwd: process.cwd(), spawn: spawnTracked });
+    clients.push(client);
+
+    await client.connect();
+    serverManifest.timeoutMs = 500;
     const started = Date.now();
     await expect(client.callTool("hang", {})).rejects.toBeInstanceOf(McpTimeoutError);
     expect(Date.now() - started).toBeLessThan(3_000);
-    // 超时的那条进程已被杀：新调用会重新握手（echo 仍可用）。
+    expect(children).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
+    }, { timeout: 4_000 });
+
+    // 重连要重新 spawn + 握手，不给它也套 500ms：这里验的是旧进程已死、新进程可用。
+    serverManifest.timeoutMs = 5_000;
     await expect(client.callTool("echo", { text: "after timeout" })).resolves.toMatchObject({
       text: "echo:after timeout",
     });
+    expect(children).toHaveLength(2);
   });
 
   it("中止会把在途调用以 McpAbortError 收尾，而不是等满超时", async () => {

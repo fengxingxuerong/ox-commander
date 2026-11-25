@@ -8,7 +8,8 @@
  * so the client is exercised against a real child process rather than a fake.
  */
 import process from "node:process";
-import { appendFileSync, writeSync } from "node:fs";
+import { appendFileSync, writeFileSync, writeSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 const mode = process.argv.find((a) => a.startsWith("--mode="))?.slice("--mode=".length) ?? "normal";
@@ -17,6 +18,18 @@ if (mode === "noisy") process.stdout.write("fixture: starting up (this is not JS
 if (mode === "noisy-many") {
   // 三行噪音：客户端只该报**第一条**（一个把日志写 stdout 的 server 会每行都坏）。
   for (let i = 1; i <= 3; i += 1) process.stdout.write(`noise line ${i}: not JSON\n`);
+}
+if (mode === "oversized-no-newline") {
+  process.stdout.write("x".repeat(9 * 1024 * 1024));
+  globalThis.setTimeout(() => {}, 30_000);
+}
+if (mode === "inherit-helper") {
+  const readyFile = process.argv.find((a) => a.startsWith("--ready-file="))?.slice("--ready-file=".length);
+  if (readyFile !== undefined) {
+    const helper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "inherit" });
+    helper.unref();
+    writeFileSync(readyFile, String(helper.pid));
+  }
 }
 
 /**

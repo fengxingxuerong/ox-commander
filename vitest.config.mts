@@ -13,6 +13,8 @@ export default defineConfig({
     },
   },
   test: {
+    // 本机 os.cpus() 虚报 20 核；不设上限会开 19 个真进程测试 worker，打穿 Windows 提交限额。
+    maxWorkers: 4,
     // 2026-10-13：默认 5s → 20s。CI 的 site 全量审计用 --jobs=3 在 2 vCPU 上跑，
     // 重集成文件（orchestrator / gateway / import / receipt-verify 那一档）在互撞下
     // 超过 5s 被判"基线失败"，mutation-check 的 fail-safe 再串行复核一遍 = 双倍
