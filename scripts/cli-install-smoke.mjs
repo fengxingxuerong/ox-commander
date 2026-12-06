@@ -145,8 +145,11 @@ function main() {
       check(`安装位 shim 存在 ${shim}`, fs.existsSync(path.join(prefix, shim)), path.join(prefix, shim));
     }
 
-    // ⑥ 从安装位跑：PATH 指向临时前缀，`ox` 就像装好的全局命令一样被找到
-    const env = { ...process.env, PATH: `${prefix}${path.delimiter}${process.env.PATH ?? ""}` };
+    // ⑥ 从安装位跑：PATH 指向 shim 所在目录，`ox` 就像装好的全局命令一样被找到。
+    //    shim 落点随平台不同（同上 ⑤）：Windows 在前缀根目录，POSIX 在前缀的 bin/ 下 ——
+    //    只把前缀本身塞进 PATH 时 Linux/macOS 上 `ox` 不在 PATH 里（sh: ox: not found）。
+    const binDir = process.platform === "win32" ? prefix : path.join(prefix, "bin");
+    const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
     const version = runCmd("ox --version", { env });
     check("安装位 ox --version 与仓库版本一致",
       version.status === 0 && (version.stdout || "").trim() === rootVersion,
