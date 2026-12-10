@@ -21,6 +21,7 @@ import "../electron/preload";
 
 const exposed = fakes.expose.mock.calls[0]!;
 const api = exposed[1] as OxCommanderApi;
+const exposeCallCount = fakes.expose.mock.calls.length;
 
 beforeEach(() => {
   fakes.invoke.mockClear();
@@ -31,7 +32,7 @@ beforeEach(() => {
 describe("preload · renderer bridge", () => {
   it("只暴露命名 API，不把原始 ipcRenderer 交给渲染层", () => {
     expect(exposed[0]).toBe("oxCommander");
-    expect(fakes.expose).toHaveBeenCalledTimes(1);
+    expect(exposeCallCount).toBe(1);
     expect(api).not.toHaveProperty("invoke");
     expect(api).not.toHaveProperty("send");
   });
