@@ -1,0 +1,16 @@
+name: diag-headless
+on:
+  push:
+    branches: [fix/vitest5-coverage-adapt]
+    paths: ['.github/workflows/diag-headless.yml']
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run src/headless-entries.test.ts --reporter=verbose 2>&1 | tail -n 200
