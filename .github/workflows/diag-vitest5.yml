@@ -79,7 +79,7 @@ jobs:
               s = s.replace('用例数 = 默认配置下 `npx vitest list` 的输出行数；', '用例数 = 默认配置下 `npx vitest run --reporter=json` 汇总的 numTotalTests - numPendingTests - numTodoTests（vitest 5 的 list 不展开参数化用例，行数不可用）；')
               s = s.replace('`vitest list` 当场收集到的用例数', '`vitest run --reporter=json` 当场汇总的可执行用例数（vitest 5 的 list 不展开参数化用例）')
               p.write_text(s)
-          print('patched')
+          s = s.replace('let live = null;', 'let live;', 1); p.write_text(s); print('patched')
           PY
           git diff
       - name: verify fixes
