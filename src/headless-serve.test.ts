@@ -1041,6 +1041,13 @@ describe("serve · 绑定地址与请求边界", () => {
     const srv = await startServe({ host: "127.0.0.2", authToken: "s3cret", run: async () => 0 });
     open.push(srv);
     expect(srv.host).toBe("127.0.0.2");
+    // 代理环境（NODE_USE_ENV_PROXY / 企业代理）下 NO_PROXY 通常只含 127.0.0.1，
+    // fetch 到 127.0.0.2 会被送去代理并挂到超时 —— 请求根本没到 serve，
+    // 红的是测试的出站路径，不是绑定/鉴权。先把这个回环地址补进 NO_PROXY。
+    for (const name of ["NO_PROXY", "no_proxy"] as const) {
+      const parts = (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (!parts.includes("127.0.0.2")) process.env[name] = [...parts, "127.0.0.2"].join(",");
+    }
     // 绑定地址不是装饰：请求打到 127.0.0.2 上确实被 401 拦住（authToken 生效）。
     expect((await fetch(`http://127.0.0.2:${srv.port}/state`)).status).toBe(401);
     expect((await fetch(`http://127.0.0.2:${srv.port}/state?token=s3cret`)).status).toBe(200);

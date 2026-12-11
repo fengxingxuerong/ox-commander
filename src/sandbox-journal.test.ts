@@ -465,17 +465,31 @@ it("内容相同但 mtime 变化时仍按 modify 记（容忍 false positive，�
     const body = "x".repeat(4096);
     for (let i = 0; i < 300; i++) write(root, `src/mod${i % 12}/file${i}.js`, body);
 
+    // 单次墙钟在共享/低核机器上会被邻居负载污染（实测 journal 61ms vs
+    // ZoneGuard 21ms 的倒挂，单独复跑又绿）：各测 3 次取最小值，比的是
+    // 两条路径本身的成本下限，而不是谁刚好撞上一次调度抖动。
+    const measureMin = (fn: () => void): number => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < 3; i++) {
+        const start = Date.now();
+        fn();
+        best = Math.min(best, Math.max(1, Date.now() - start));
+      }
+      return best;
+    };
+
     const journal = new FileJournal();
-    const journalStart = Date.now();
-    const token = journal.begin(root, ["src"]);
-    journal.changed(token);
-    const journalMs = Math.max(1, Date.now() - journalStart);
+    const journalMs = measureMin(() => {
+      const token = journal.begin(root, ["src"]);
+      journal.changed(token);
+    });
 
     const zoneGuard = new ZoneGuard();
-    const zgStart = Date.now();
-    const snapshot = zoneGuard.snapshot(root);
-    zoneGuard.diff(root, snapshot);
-    const zgMs = Math.max(1, Date.now() - zgStart);
+    let snapshot = zoneGuard.snapshot(root);
+    const zgMs = measureMin(() => {
+      snapshot = zoneGuard.snapshot(root);
+      zoneGuard.diff(root, snapshot);
+    });
 
     // Journal does 2 stat-walks, ZoneGuard does 2 read+hash-walks. Require a
     // real gap but not a flaky one: 1.5× is the floor, typically much more.
