@@ -10,11 +10,17 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: fix/vitest5-coverage-adapt
+          path: v5
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          path: v4
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts
       - run: |
-          npx vitest list > /tmp/list.txt 2>/tmp/list.err; echo "list lines: $(wc -l < /tmp/list.txt)"; head -5 /tmp/list.txt; cat /tmp/list.err
-          sort /tmp/list.txt | uniq -d | head -40; echo "dup lines: $(sort /tmp/list.txt | uniq -d | wc -l)"
-      - run: npx vitest run --reporter=basic 2>&1 | tail -30
+          cd v5 && npm ci --ignore-scripts && npx vitest list > /tmp/list5.txt; echo "v5 list: $(wc -l < /tmp/list5.txt)"
+          cd ../v4 && npm ci --ignore-scripts && npx vitest list > /tmp/list4.txt; echo "v4 list: $(wc -l < /tmp/list4.txt)"
+          echo '--- only in v4 ---'; comm -23 <(sort /tmp/list4.txt) <(sort /tmp/list5.txt) | head -60
+          echo '--- only in v5 ---'; comm -13 <(sort /tmp/list4.txt) <(sort /tmp/list5.txt) | head -60
+      - run: cd v5 && npx vitest run 2>&1 | tail -25
