@@ -67,12 +67,12 @@ jobs:
               assert anchor in s
               s = s.replace(anchor, fn + anchor, 1)
               old = '  live = parseList(r.out);'
-              new = '''  live = parseList(r.out);
+              new = '''  const listed = parseList(r.out);
             const run = runCollected();
             if (run.total === 0) {
               fail(`\\`vitest run --reporter=json\\` 没给出用例汇总（exit=${run.code}）—— 用例数真值不可用：\\n${run.err.slice(-800)}`);
             }
-            live = { tests: run.total - run.pending - run.todo, files: live.files };'''
+            live = { tests: run.total - run.pending - run.todo, files: listed.files };'''
               assert old in s
               s = s.replace(old, new, 1)
               s = s.replace('`vitest list` 现跑收集到', '`vitest run`（json reporter）现跑收集到')
