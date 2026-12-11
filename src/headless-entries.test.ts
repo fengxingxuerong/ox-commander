@@ -28,6 +28,7 @@ import { exposureProblem, hostFromArgv, onEngineOption, portFromArgv, selfCallHo
 import { serveArgv } from "../headless/mcp-main";
 
 const tmpdir = () => os.tmpdir();
+async function killAndWait(child: ReturnType<typeof spawn>): Promise<void> { if (child.exitCode !== null || child.signalCode !== null) return; const exited = new Promise<void>((resolve) => child.once("exit", () => resolve())); child.kill("SIGKILL"); await exited; }
 const hashOf = (s: string) => createHash("sha256").update(s).digest("hex");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -1015,7 +1016,7 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
       // 少了这句，操作者会以为 0.0.0.0 不能本机连。
       expect(wildcardOut).toContain(`本机可直接用 http://127.0.0.1:${port}`);
     } finally {
-      wildcard.kill();
+      await killAndWait(wildcard);
     }
 
     // IPv6 通配（`::`）：那句提示的条件是"0.0.0.0 **或** ::"，第二个操作数只有真绑过
@@ -1035,7 +1036,7 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
         15_000,
       );
     } finally {
-      v6.kill();
+      await killAndWait(v6);
     }
     if (v6Out.includes("OxCommander serve:")) {
       expect(v6Out).toContain("已绑定");
@@ -1056,7 +1057,7 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
       // 所以这里 0 命中不是"输出没来"，而是"确实不打这句"。
       expect(out2).toContain(`http://127.0.0.1:${port + 1}/`);
     } finally {
-      loopback.kill();
+      await killAndWait(loopback);
     }
   }, 60_000);
 });
