@@ -1007,7 +1007,7 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
       [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`, "--host=0.0.0.0"],
       { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, OX_SERVE_TOKEN: "probe-token" } },
     );
-    let wildcardOut = "";
+    let wildcardOut: string;
     try {
       wildcardOut = await readAll(wildcard, (t) => t.includes("OxCommander serve:") && t.includes("已绑定"), 15_000);
       expect(wildcardOut).toContain(`http://0.0.0.0:${port}/`);
@@ -1027,7 +1027,7 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
       [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${v6Port}`, "--host=::"],
       { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, OX_SERVE_TOKEN: "probe-token" } },
     );
-    let v6Out = "";
+    let v6Out: string;
     try {
       v6Out = await readAll(
         v6,

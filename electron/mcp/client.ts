@@ -202,7 +202,7 @@ export class McpClient {
       });
     } catch (e) {
       this.recordFailure(errorText(e));
-      throw new Error(`无法启动 MCP server ${this.manifest.name}：${errorText(e)}`);
+      throw new Error(`无法启动 MCP server ${this.manifest.name}：${errorText(e)}`, { cause: e });
     }
     this.child = child;
     child.stdout?.on("data", (chunk: Buffer | string) => this.onData(chunk));

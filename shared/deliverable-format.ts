@@ -168,7 +168,7 @@ export function parseDeliverable(text: string): Deliverable {
       `交付解析失败：OXFILE 块格式与 JSON 格式均无法解析 — 块格式：${blockMsg}；JSON 格式：${
         jsonErr instanceof Error ? jsonErr.message : String(jsonErr)
       }`,
-    );
+    { cause: jsonErr });
   }
 
   const blockMsg = blockErr instanceof Error ? blockErr.message : String(blockErr ?? "无文件块");
