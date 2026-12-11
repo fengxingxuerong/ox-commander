@@ -24,10 +24,30 @@ import {
   type DeliveryReceipt,
   type ReceiptCheck,
 } from "../shared/delivery-receipt";
-import { exposureProblem, hostFromArgv, onEngineOption, portFromArgv, selfCallHost } from "../headless/serve-main";
+import {
+  exposureProblem,
+  hostFromArgv,
+  onEngineOption,
+  portFromArgv,
+  selfCallHost,
+} from "../headless/serve-main";
 import { serveArgv } from "../headless/mcp-main";
 
 const tmpdir = () => os.tmpdir();
+// mutation 池会并行重复运行本文件，固定端口会互相冲突；按进程偏移端口。
+const PORT_OFFSET = (process.pid % 1000) * 10;
+function testPort(base: number): number {
+  return base + PORT_OFFSET;
+}
+
+async function killAndWait(child: ReturnType<typeof spawn>): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) =>
+    child.once("exit", () => resolve()),
+  );
+  child.kill("SIGKILL");
+  await exited;
+}
 const hashOf = (s: string) => createHash("sha256").update(s).digest("hex");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -57,7 +77,10 @@ export function ensureFreshDist(): void {
   let newestSrc = 0;
   for (const f of fs.readdirSync(path.join(ROOT, "headless"))) {
     if (!f.endsWith(".ts")) continue;
-    newestSrc = Math.max(newestSrc, fs.statSync(path.join(ROOT, "headless", f)).mtimeMs);
+    newestSrc = Math.max(
+      newestSrc,
+      fs.statSync(path.join(ROOT, "headless", f)).mtimeMs,
+    );
   }
   const out = path.join(HEADLESS_DIST, "serve-main.js");
   const newer = existsSync(out) && newestSrc > fs.statSync(out).mtimeMs;
@@ -76,11 +99,15 @@ export function ensureFreshDist(): void {
 }
 
 function runEntry(entry: string, args: string[], timeoutMs = 20_000) {
-  const r = spawnSync(process.execPath, [path.join(HEADLESS_DIST, entry), ...args], {
-    encoding: "utf8",
-    timeout: timeoutMs,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const r = spawnSync(
+    process.execPath,
+    [path.join(HEADLESS_DIST, entry), ...args],
+    {
+      encoding: "utf8",
+      timeout: timeoutMs,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   return { code: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
@@ -118,11 +145,17 @@ function replayableCheck(script: string, claimedOk: boolean): ReceiptCheck {
     args: [script],
   };
 }
-  /** 读子进程 stdout 的第一行（服务启动横幅）。 */
-function firstLine(stream: NodeJS.ReadableStream, timeoutMs: number): Promise<string> {
+/** 读子进程 stdout 的第一行（服务启动横幅）。 */
+function firstLine(
+  stream: NodeJS.ReadableStream,
+  timeoutMs: number,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     let buf = "";
-    const timer = setTimeout(() => reject(new Error(`等启动横幅超时，收到：${JSON.stringify(buf)}`)), timeoutMs);
+    const timer = setTimeout(
+      () => reject(new Error(`等启动横幅超时，收到：${JSON.stringify(buf)}`)),
+      timeoutMs,
+    );
     stream.on("data", (c: Buffer | string) => {
       buf += c.toString();
       const nl = buf.indexOf("\n");
@@ -153,14 +186,25 @@ describe("serve-main · --port 参数解析", () => {
 
   it("给了但非法 → 报错，不是静默回落（D11 回归）", () => {
     // 修复前这些全部返回 undefined（= 回落随机端口），还照常打印启动成功、exit 0。
-    for (const argv of [["--port=abc"], ["--port=99999"], ["--port=-1"], ["--port="], ["--port", "abc"]]) {
+    for (const argv of [
+      ["--port=abc"],
+      ["--port=99999"],
+      ["--port=-1"],
+      ["--port="],
+      ["--port", "abc"],
+    ]) {
       expect(portFromArgv(argv).error, JSON.stringify(argv)).toMatch(/--port/);
       expect(portFromArgv(argv).port, JSON.stringify(argv)).toBeUndefined();
     }
   });
 
   it("拼错 flag 也报错（上一轮 --serve= 的教训）", () => {
-    for (const argv of [["--ports=8080"], ["--PORT=8080"], ["--port=8080x"], ["-port=8080"]]) {
+    for (const argv of [
+      ["--ports=8080"],
+      ["--PORT=8080"],
+      ["--port=8080x"],
+      ["-port=8080"],
+    ]) {
       expect(portFromArgv(argv).error, JSON.stringify(argv)).toBeTruthy();
     }
   });
@@ -179,10 +223,14 @@ describe("serve-main · --port 参数解析", () => {
   it("非 --port 的参数被跳过，且不影响后面的真 --port（continue 的语义）", () => {
     // 变异 ①（L41 continue → break）：改成 break 就只会看第一个参数，
     // 于是 `--foo=1 --port=8080` 变成"没有端口"，静默回落。
-    expect(portFromArgv(["--serve-url=http://x", "--port=8080"])).toEqual({ port: 8080 });
+    expect(portFromArgv(["--serve-url=http://x", "--port=8080"])).toEqual({
+      port: 8080,
+    });
     expect(portFromArgv(["--port=8080", "--other"])).toEqual({ port: 8080 });
     // 开头一串无关参数也不能吞掉端口
-    expect(portFromArgv(["-v", "--x", "--port", "1234"])).toEqual({ port: 1234 });
+    expect(portFromArgv(["-v", "--x", "--port", "1234"])).toEqual({
+      port: 1234,
+    });
   });
 
   it("空值与非法数字分开成两条独立的错（|| 是三个条件的或）", () => {
@@ -222,7 +270,9 @@ describe("serve-main · --port 参数解析", () => {
 describe("serve-main · --host 与暴露面判据", () => {
   it("hostFromArgv：= 形式与空格形式都认", () => {
     expect(hostFromArgv(["--host=0.0.0.0"])).toEqual({ host: "0.0.0.0" });
-    expect(hostFromArgv(["--host", "192.168.1.5"])).toEqual({ host: "192.168.1.5" });
+    expect(hostFromArgv(["--host", "192.168.1.5"])).toEqual({
+      host: "192.168.1.5",
+    });
   });
 
   it("hostFromArgv：不给就是「没给」（键不存在，由 serve 落默认回环）", () => {
@@ -233,14 +283,20 @@ describe("serve-main · --host 与暴露面判据", () => {
   });
 
   it("hostFromArgv：空值 / 带空白 → 报错，不静默回落", () => {
-    for (const argv of [["--host="], ["--host", ""], ["--host=0.0.0.0 extra"]]) {
+    for (const argv of [
+      ["--host="],
+      ["--host", ""],
+      ["--host=0.0.0.0 extra"],
+    ]) {
       expect(hostFromArgv(argv).error, JSON.stringify(argv)).toMatch(/--host/);
       expect(hostFromArgv(argv).host, JSON.stringify(argv)).toBeUndefined();
     }
   });
 
   it("hostFromArgv：拼错的 --hosts= 不许被静默忽略", () => {
-    expect(hostFromArgv(["--hosts=0.0.0.0"]).error).toContain("--hosts=0.0.0.0");
+    expect(hostFromArgv(["--hosts=0.0.0.0"]).error).toContain(
+      "--hosts=0.0.0.0",
+    );
   });
 
   it("selfCallHost：通配地址换回环（那不是可连地址），具体地址原样", () => {
@@ -284,7 +340,10 @@ describe("receipt-verify-main · 退出码契约", () => {
 
   it("未知 flag 不被静默忽略", () => {
     // 静默忽略未知 flag 正是 D11 那类缺陷：拼错了也照样"成功"。
-    const r = runEntry("receipt-verify-main.js", ["--bogus", "nonexistent-d11.json"]);
+    const r = runEntry("receipt-verify-main.js", [
+      "--bogus",
+      "nonexistent-d11.json",
+    ]);
     expect(r.code).toBe(1);
   });
 
@@ -312,7 +371,10 @@ describe("receipt-verify-main · 退出码契约", () => {
      * `mutate` 刻意**在封完指纹之后**动手 —— 那样改出来的就是真正的"被篡改"，
      * 与"压根没盖过章"（`fingerprint: undefined`）构成两种不同的情形。
      */
-    function sealed(over: Partial<DeliveryReceipt> = {}, mutate?: (r: DeliveryReceipt) => DeliveryReceipt): DeliveryReceipt {
+    function sealed(
+      over: Partial<DeliveryReceipt> = {},
+      mutate?: (r: DeliveryReceipt) => DeliveryReceipt,
+    ): DeliveryReceipt {
       const base: DeliveryReceipt = {
         outcome: "delivered",
         verified: true,
@@ -320,18 +382,32 @@ describe("receipt-verify-main · 退出码契约", () => {
         checks: [],
         tasks: [],
         conflicts: [],
-        counts: { total: 0, done: 0, failed: 0, skipped: 0, pending: 0, conflicts: 0, checksFailed: 0, preexisting: 0 },
+        counts: {
+          total: 0,
+          done: 0,
+          failed: 0,
+          skipped: 0,
+          pending: 0,
+          conflicts: 0,
+          checksFailed: 0,
+          preexisting: 0,
+        },
         headline: "ok",
         ...over,
       };
-      const sealedR = sealReceipt(base, (s) => createHash("sha256").update(s).digest("hex"));
+      const sealedR = sealReceipt(base, (s) =>
+        createHash("sha256").update(s).digest("hex"),
+      );
       return mutate ? mutate(sealedR) : sealedR;
     }
 
     /** 写临时凭据并跑入口，返回退出码。 */
     function verify(r: DeliveryReceipt, extra: string[] = []) {
       // 名字里带上内容摘要：同一批用例要跑好几个不同凭据，同名会互相覆盖。
-      const p = path.join(tmpdir(), `rv-${hashOf(JSON.stringify(r)).slice(0, 12)}.json`);
+      const p = path.join(
+        tmpdir(),
+        `rv-${hashOf(JSON.stringify(r)).slice(0, 12)}.json`,
+      );
       fs.writeFileSync(p, JSON.stringify(r), "utf8");
       return runEntry("receipt-verify-main.js", [p, ...extra]);
     }
@@ -339,32 +415,50 @@ describe("receipt-verify-main · 退出码契约", () => {
     it("没有指纹 → exit 4（unsigned：无从判断完整性）", () => {
       // unsigned 必须与 tampered 分开：前者是"没盖章"，后者是"被改过"，
       // 处置完全不同（补盖章 vs 查差异来源）。并档就是让复核工具说谎。
-      const r = verify(sealed({ outcome: "delivered" }, (x) => ({ ...x, fingerprint: undefined })));
+      const r = verify(
+        sealed({ outcome: "delivered" }, (x) => ({
+          ...x,
+          fingerprint: undefined,
+        })),
+      );
       expect(r.code).toBe(4);
     });
 
     it("指纹被改 → exit 3（tampered：结论一律不采信）", () => {
       // 真的篡改：改封好的 payload 里的 headline，指纹就必然对不上。
-      const r = verify(sealed({ headline: "原始结论" }, (x) => ({ ...x, headline: "偷改过的结论" })));
+      const r = verify(
+        sealed({ headline: "原始结论" }, (x) => ({
+          ...x,
+          headline: "偷改过的结论",
+        })),
+      );
       expect(r.code).toBe(3);
     });
 
     it("默认模式（没 --replay）→ exit 5（not-replayed：没复跑就不等于结论为真）", () => {
       // ⚠️ 这是本工具最重要的一条：默认只查完整性。若把"没复跑"报成 0，
       // 任何只看退出码的下游流水线都会把它读成"已核"—— 那正是本工具的反面。
-      const r = verify(sealed({ checks: [replayableCheck(replayScript, true)] }));
+      const r = verify(
+        sealed({ checks: [replayableCheck(replayScript, true)] }),
+      );
       expect(r.code).toBe(5);
     });
 
     it("指纹一致 + 复跑复现 → exit 0（唯一可以采信的一档）", () => {
-      const r = verify(sealed({ checks: [replayableCheck(replayScript, true)] }), ["--replay"]);
+      const r = verify(
+        sealed({ checks: [replayableCheck(replayScript, true)] }),
+        ["--replay"],
+      );
       expect(r.code).toBe(0);
     });
 
     it("指纹一致 + 复跑矛盾 → exit 2（contradicted：去查差异来源）", () => {
       // 凭据声称 build 过了，实际跑出来失败 → 矛盾。
       // 这是"自述与事实不符"的档位，与 tampered（凭据被改）性质不同。
-      const r = verify(sealed({ checks: [replayableCheck(failScript, true)] }), ["--replay"]);
+      const r = verify(
+        sealed({ checks: [replayableCheck(failScript, true)] }),
+        ["--replay"],
+      );
       expect(r.code).toBe(2);
     });
 
@@ -375,8 +469,12 @@ describe("receipt-verify-main · 退出码契约", () => {
         verify(sealed({}, (x) => ({ ...x, fingerprint: undefined }))).code,
         verify(sealed({}, (x) => ({ ...x, headline: "偷改过的结论" }))).code,
         verify(sealed({ checks: [replayableCheck(replayScript, true)] })).code,
-        verify(sealed({ checks: [replayableCheck(replayScript, true)] }), ["--replay"]).code,
-        verify(sealed({ checks: [replayableCheck(failScript, true)] }), ["--replay"]).code,
+        verify(sealed({ checks: [replayableCheck(replayScript, true)] }), [
+          "--replay",
+        ]).code,
+        verify(sealed({ checks: [replayableCheck(failScript, true)] }), [
+          "--replay",
+        ]).code,
       ]);
       expect(codes.size).toBe(5);
       expect([...codes].sort()).toEqual([0, 2, 3, 4, 5]);
@@ -401,7 +499,10 @@ describe("receipt-regress-main · 整批的裁决契约", () => {
     return dir;
   }
 
-  function regress(over: Partial<DeliveryReceipt> = {}, mutate?: (r: DeliveryReceipt) => DeliveryReceipt) {
+  function regress(
+    over: Partial<DeliveryReceipt> = {},
+    mutate?: (r: DeliveryReceipt) => DeliveryReceipt,
+  ) {
     const base: DeliveryReceipt = {
       outcome: "delivered",
       verified: true,
@@ -409,16 +510,29 @@ describe("receipt-regress-main · 整批的裁决契约", () => {
       checks: [],
       tasks: [],
       conflicts: [],
-      counts: { total: 0, done: 0, failed: 0, skipped: 0, pending: 0, conflicts: 0, checksFailed: 0, preexisting: 0 },
+      counts: {
+        total: 0,
+        done: 0,
+        failed: 0,
+        skipped: 0,
+        pending: 0,
+        conflicts: 0,
+        checksFailed: 0,
+        preexisting: 0,
+      },
       headline: "ok",
       ...over,
     };
-    const sealedR = sealReceipt(base, (s) => createHash("sha256").update(s).digest("hex"));
+    const sealedR = sealReceipt(base, (s) =>
+      createHash("sha256").update(s).digest("hex"),
+    );
     return mutate ? mutate(sealedR) : sealedR;
   }
 
   it("目录不存在 → exit 1，并说清约定路径", () => {
-    const r = runEntry("receipt-regress-main.js", [`--dir=${path.join(tmpdir(), "ox-no-such-corpus-xyz")}`]);
+    const r = runEntry("receipt-regress-main.js", [
+      `--dir=${path.join(tmpdir(), "ox-no-such-corpus-xyz")}`,
+    ]);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("凭据库目录不存在");
     expect(r.stderr).toContain(".ox/receipts");
@@ -439,13 +553,25 @@ describe("receipt-regress-main · 整批的裁决契约", () => {
     // 断言的是"读进来之后按内容判 unsigned"，而不是"库里会有这种名字"。
     const dir = fs.mkdtempSync(path.join(tmpdir(), "ox-regress-unsigned-"));
     const bare = regress({}, (x) => ({ ...x, fingerprint: undefined }));
-    fs.writeFileSync(path.join(dir, "20261026-100000-00000000.json"), JSON.stringify(bare), "utf8");
+    fs.writeFileSync(
+      path.join(dir, "20261026-100000-00000000.json"),
+      JSON.stringify(bare),
+      "utf8",
+    );
     const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`]);
     expect(r.code).toBe(4);
   });
 
   it("被改过的一份 → exit 3（tampered）", () => {
-    const dir = corpus([{ stamp: "20261026-100000", receipt: regress({ headline: "原始" }, (x) => ({ ...x, headline: "偷改过的" })) }]);
+    const dir = corpus([
+      {
+        stamp: "20261026-100000",
+        receipt: regress({ headline: "原始" }, (x) => ({
+          ...x,
+          headline: "偷改过的",
+        })),
+      },
+    ]);
     const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`]);
     expect(r.code).toBe(3);
   });
@@ -454,10 +580,23 @@ describe("receipt-regress-main · 整批的裁决契约", () => {
     // 这条是整批语义的核心：一批里只要有一份不成立，这一批就不能算过。
     // 归并写成"取第一份/最后一份"时，这条会红。
     const dir = corpus([
-      { stamp: "20261026-100000", receipt: regress({ checks: [replayableCheck(replayScript, true)] }) },
-      { stamp: "20261026-110000", receipt: regress({ headline: "原始" }, (x) => ({ ...x, headline: "偷改过的" })) },
+      {
+        stamp: "20261026-100000",
+        receipt: regress({ checks: [replayableCheck(replayScript, true)] }),
+      },
+      {
+        stamp: "20261026-110000",
+        receipt: regress({ headline: "原始" }, (x) => ({
+          ...x,
+          headline: "偷改过的",
+        })),
+      },
     ]);
-    const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`, "--replay", `--cwd=${tmpdir()}`]);
+    const r = runEntry("receipt-regress-main.js", [
+      `--dir=${dir}`,
+      "--replay",
+      `--cwd=${tmpdir()}`,
+    ]);
     expect(r.code).toBe(3);
     expect(r.stdout).toContain("tampered");
     expect(r.stdout).toContain("verified");
@@ -465,27 +604,54 @@ describe("receipt-regress-main · 整批的裁决契约", () => {
   });
 
   it("默认模式（不给 --replay）→ exit 5，且提示怎么让结论为真", () => {
-    const dir = corpus([{ stamp: "20261026-100000", receipt: regress({ checks: [replayableCheck(replayScript, true)] }) }]);
+    const dir = corpus([
+      {
+        stamp: "20261026-100000",
+        receipt: regress({ checks: [replayableCheck(replayScript, true)] }),
+      },
+    ]);
     const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`]);
     expect(r.code).toBe(5);
     expect(r.stdout).toContain("--replay");
   });
 
   it("--replay 复跑复现 → exit 0（唯一可以采信的一档）", () => {
-    const dir = corpus([{ stamp: "20261026-100000", receipt: regress({ checks: [replayableCheck(replayScript, true)] }) }]);
-    const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`, "--replay", `--cwd=${tmpdir()}`]);
+    const dir = corpus([
+      {
+        stamp: "20261026-100000",
+        receipt: regress({ checks: [replayableCheck(replayScript, true)] }),
+      },
+    ]);
+    const r = runEntry("receipt-regress-main.js", [
+      `--dir=${dir}`,
+      "--replay",
+      `--cwd=${tmpdir()}`,
+    ]);
     expect(r.code).toBe(0);
   });
 
   it("--replay 复跑矛盾 → exit 2（contradicted）", () => {
-    const dir = corpus([{ stamp: "20261026-100000", receipt: regress({ checks: [replayableCheck(failScript, true)] }) }]);
-    const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`, "--replay", `--cwd=${tmpdir()}`]);
+    const dir = corpus([
+      {
+        stamp: "20261026-100000",
+        receipt: regress({ checks: [replayableCheck(failScript, true)] }),
+      },
+    ]);
+    const r = runEntry("receipt-regress-main.js", [
+      `--dir=${dir}`,
+      "--replay",
+      `--cwd=${tmpdir()}`,
+    ]);
     expect(r.code).toBe(2);
   });
 
   it("目录里混进一份读不动的 → exit 1，且统计里点名（不被别的好糊过去）", () => {
     const dir = corpus([{ stamp: "20261026-100000", receipt: regress() }]);
-    fs.writeFileSync(path.join(dir, "20261026-110000-aaaaaaaa.json"), "{ 不是 JSON", "utf8");
+    fs.writeFileSync(
+      path.join(dir, "20261026-110000-aaaaaaaa.json"),
+      "{ 不是 JSON",
+      "utf8",
+    );
     const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`]);
     expect(r.code).toBe(1);
     expect(r.stdout).toContain("读不动");
@@ -500,13 +666,24 @@ describe("receipt-regress-main · 整批的裁决契约", () => {
 
   it("--limit=1 只挑最新那一份（按文件名时间戳，不看 mtime）", () => {
     const dir = corpus([
-      { stamp: "20261026-100000", receipt: regress({ checks: [replayableCheck(replayScript, true)] }) },
+      {
+        stamp: "20261026-100000",
+        receipt: regress({ checks: [replayableCheck(replayScript, true)] }),
+      },
       // 较新的那份**声称过了、实际会失败** ⇒ 复跑出 contradicted（2）
-      { stamp: "20261026-110000", receipt: regress({ checks: [replayableCheck(failScript, true)] }) },
+      {
+        stamp: "20261026-110000",
+        receipt: regress({ checks: [replayableCheck(failScript, true)] }),
+      },
     ]);
     // 只有最新那份参与 ⇒ 矛盾的那份被选中 ⇒ exit 2。
     // 若 limit 挑成最旧的，跑的会是"全绿那份"而得到 0。
-    const r = runEntry("receipt-regress-main.js", [`--dir=${dir}`, "--limit=1", "--replay", `--cwd=${tmpdir()}`]);
+    const r = runEntry("receipt-regress-main.js", [
+      `--dir=${dir}`,
+      "--limit=1",
+      "--replay",
+      `--cwd=${tmpdir()}`,
+    ]);
     expect(r.stdout).toContain("共 1 份");
     expect(r.code).toBe(2);
   });
@@ -549,15 +726,21 @@ describe("serve-main · 非法端口不启动服务（D11 端到端）", () => {
    */
   it("真的启动后，端口按命令行给的那个来（不是随机端口）", async () => {
     ensureFreshDist();
-    const port = 18771;
-    const child = spawn(process.execPath, [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const port = testPort(18771);
+    const child = spawn(
+      process.execPath,
+      [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     try {
       const line = await firstLine(child.stdout!, 15_000);
       expect(line).toContain(`http://127.0.0.1:${port}/`);
       // 反向确认：端口确实是那个数字，不是碰巧同值
-      expect(line).not.toMatch(/127\.0\.0\.1:(?!18771)\d+/);
+      expect(line).not.toMatch(
+        new RegExp("127[.]0[.]0[.]1:(?!" + port + ")[0-9]+"),
+      );
     } finally {
       child.kill();
     }
@@ -565,14 +748,20 @@ describe("serve-main · 非法端口不启动服务（D11 端到端）", () => {
 
   it("POST /pause 与 /resume 真的被路由接上（没有 run 时是 409，不是 404）", async () => {
     ensureFreshDist();
-    const port = 18772;
-    const child = spawn(process.execPath, [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const port = testPort(18772);
+    const child = spawn(
+      process.execPath,
+      [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     try {
       await firstLine(child.stdout!, 15_000);
       for (const action of ["pause", "resume"]) {
-        const res = await fetch(`http://127.0.0.1:${port}/${action}`, { method: "POST" });
+        const res = await fetch(`http://127.0.0.1:${port}/${action}`, {
+          method: "POST",
+        });
         // ⚠️ 这里我一开始写成"期望 200"，实测 409 —— **那是产品行为，不是缺陷**：
         // `serve.ts:405` 明确"没有 run 在跑时暂停/继续无从谈起，409 并写明原因"。
         // 路由没接上会是 404，接上但执行抛错会是 500；409 正是两者都排除后的答案。
@@ -600,13 +789,19 @@ describe("serve-main · 非法端口不启动服务（D11 端到端）", () => {
    */
   it("对照：没有 run 时 /pause 是 409（证明路由在，且能区分没有 run）", async () => {
     ensureFreshDist();
-    const port = 18774;
-    const child = spawn(process.execPath, [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const port = testPort(18774);
+    const child = spawn(
+      process.execPath,
+      [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     try {
       await firstLine(child.stdout!, 15_000);
-      const res = await fetch(`http://127.0.0.1:${port}/pause`, { method: "POST" });
+      const res = await fetch(`http://127.0.0.1:${port}/pause`, {
+        method: "POST",
+      });
       expect(res.status).toBe(409);
       expect(await res.text()).toContain("没有 run 在跑");
     } finally {
@@ -629,7 +824,8 @@ describe("serve-main · 非法端口不启动服务（D11 端到端）", () => {
    */
   it("有 control 就挂上 onEngine（暂停/继续才真的能递到引擎）", () => {
     const engine = { pause: vi.fn(), resume: vi.fn(), cancel: vi.fn() };
-    const control = (e: { pause(): void; resume(): void; cancel(): void }) => void e;
+    const control = (e: { pause(): void; resume(): void; cancel(): void }) =>
+      void e;
     const withCtl = onEngineOption(control);
     // 键必须存在，且是同一个函数
     expect("onEngine" in withCtl).toBe(true);
@@ -733,12 +929,16 @@ describe("mcp-main · stdin 行循环（D12 变异补齐）", () => {
   /** 喂几行 stdin，跑 MCP 入口，收 stdout 与 stderr。 */
   function feed(lines: string[], args: string[] = []) {
     ensureFreshDist();
-    const r = spawnSync(process.execPath, [path.join(HEADLESS_DIST, "mcp-main.js"), ...args], {
-      encoding: "utf8",
-      timeout: 20_000,
-      input: lines.join("\n") + "\n",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const r = spawnSync(
+      process.execPath,
+      [path.join(HEADLESS_DIST, "mcp-main.js"), ...args],
+      {
+        encoding: "utf8",
+        timeout: 20_000,
+        input: lines.join("\n") + "\n",
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
     return { code: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   }
 
@@ -749,7 +949,12 @@ describe("mcp-main · stdin 行循环（D12 变异补齐）", () => {
     //
     // 所以这里必须两件事一起断：空行不产生协议行 **且** 空行之后的合法行仍被处理。
     // 只断言前者的话，continue→break 变异是存活的（实测踩到过）。
-    const r = feed(["", "   ", "", '{"jsonrpc":"2.0","id":1,"method":"tools/list"}']);
+    const r = feed([
+      "",
+      "   ",
+      "",
+      '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+    ]);
     // 空行不得产生任何协议行 —— 客户端会把空行当成一条坏 JSON。
     const lines = r.stdout.trim().split("\n").filter(Boolean);
     expect(lines.length).toBe(1);
@@ -759,7 +964,10 @@ describe("mcp-main · stdin 行循环（D12 变异补齐）", () => {
   it("非法 JSON 行被忽略并如实报长度，后续行仍被处理（continue 而非 break）", () => {
     // 变异（continue → break）：改成 break 就会**丢掉后面所有合法行**，
     // 症状是"第一条消息之后 MCP 再也不回话"，极难定位。
-    const r = feed(["{ 坏掉的 json", '{"jsonrpc":"2.0","id":1,"method":"tools/list"}']);
+    const r = feed([
+      "{ 坏掉的 json",
+      '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+    ]);
     expect(r.stderr).toContain("非法 JSON 行已忽略");
     // 关键断言：坏行之后的那条**仍然**得到了回复 —— 这正是 continue 的语义。
     const lines = r.stdout.trim().split("\n").filter(Boolean);
@@ -806,12 +1014,16 @@ describe("headless-main · 空 stdin 的退出契约", () => {
   });
 
   it("合法 JSON 但字段缺失 → exit 1，且点名缺什么", () => {
-    const valid = spawnSync(process.execPath, [path.join(HEADLESS_DIST, "headless-main.js")], {
-      encoding: "utf8",
-      timeout: 15_000,
-      input: "{}",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const valid = spawnSync(
+      process.execPath,
+      [path.join(HEADLESS_DIST, "headless-main.js")],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        input: "{}",
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
     expect(valid.status).toBe(1);
     // 协议纪律：终态 error 走 stdout（JSONL），不是 stderr
     expect(valid.stdout).toContain('"type":"error"');
@@ -846,7 +1058,7 @@ describe("serve-main · 定时运行（--every/--spec）的真接线", () => {
     const missing = path.join(os.tmpdir(), "ox-no-such-schedule-spec.json");
     const r = runEntry(
       "serve-main.js",
-      ["--port=18791", "--every=1h", `--spec=${missing}`],
+      [`--port=${testPort(18791)}`, "--every=1h", `--spec=${missing}`],
       15_000,
     );
     expect(r.code).toBe(1);
@@ -861,10 +1073,18 @@ describe("serve-main · 定时运行（--every/--spec）的真接线", () => {
     const bad = path.join(makeTmp(), "spec.json");
     fs.writeFileSync(
       bad,
-      JSON.stringify({ requirement: "x", projectRoot: ".", arbitration: "bogus" }),
+      JSON.stringify({
+        requirement: "x",
+        projectRoot: ".",
+        arbitration: "bogus",
+      }),
       "utf8",
     );
-    const r = runEntry("serve-main.js", ["--port=18792", "--every=1h", `--spec=${bad}`], 15_000);
+    const r = runEntry(
+      "serve-main.js",
+      [`--port=${testPort(18792)}`, "--every=1h", `--spec=${bad}`],
+      15_000,
+    );
     expect(r.code).toBe(1);
     expect(r.stdout).not.toContain("OxCommander serve:");
     expect(r.stderr).toContain("--spec 校验失败");
@@ -890,7 +1110,7 @@ describe("serve-main · 定时运行（--every/--spec）的真接线", () => {
     const stale = Date.now() - 3_600_000;
     fs.writeFileSync(stateFile, JSON.stringify({ lastFiredMs: stale }), "utf8");
 
-    const port = 18793;
+    const port = testPort(18793);
     const child = spawn(
       process.execPath,
       [
@@ -908,13 +1128,19 @@ describe("serve-main · 定时运行（--every/--spec）的真接线", () => {
     child.stdout!.on("data", (c: Buffer | string) => {
       out += c.toString();
     });
-    const waitFor = async (pred: () => boolean, ms: number, what: string): Promise<void> => {
+    const waitFor = async (
+      pred: () => boolean,
+      ms: number,
+      what: string,
+    ): Promise<void> => {
       const until = Date.now() + ms;
       while (Date.now() < until) {
         if (pred()) return;
         await new Promise((r) => setTimeout(r, 100));
       }
-      throw new Error(`等${what}超时（${ms}ms）。stdout 尾部：${JSON.stringify(out.slice(-600))}`);
+      throw new Error(
+        `等${what}超时（${ms}ms）。stdout 尾部：${JSON.stringify(out.slice(-600))}`,
+      );
     };
     try {
       await waitFor(
@@ -927,22 +1153,33 @@ describe("serve-main · 定时运行（--every/--spec）的真接线", () => {
         12_000,
         "定时环的补跑触发日志",
       );
-      expect(out, "启动时应说明这是错过的触发点被补跑").toContain("启动补跑一次");
+      expect(out, "启动时应说明这是错过的触发点被补跑").toContain(
+        "启动补跑一次",
+      );
       // 差分断言：时间戳必须从"一小时前的陈旧值"移动到"刚才"。这一步只有整条链
       // （读状态 → 判错过 → POST /run → serve 回 2xx → saveState）全通才做得到。
-      await waitFor(() => {
-        let s: { lastFiredMs?: number } | undefined;
-        try {
-          s = JSON.parse(fs.readFileSync(stateFile, "utf8")) as { lastFiredMs?: number };
-        } catch {
-          return false;
-        }
-        return typeof s?.lastFiredMs === "number" && s.lastFiredMs > stale;
-      }, 10_000, "状态文件里的 lastFiredMs 被刷新");
+      await waitFor(
+        () => {
+          let s: { lastFiredMs?: number } | undefined;
+          try {
+            s = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+              lastFiredMs?: number;
+            };
+          } catch {
+            return false;
+          }
+          return typeof s?.lastFiredMs === "number" && s.lastFiredMs > stale;
+        },
+        10_000,
+        "状态文件里的 lastFiredMs 被刷新",
+      );
 
       // 至多一次：接受日志只该出现一遍（第二次说明间隔推算坏了）。
       const fired = (out.match(/定时触发：run 已接受/g) ?? []).length;
-      expect(fired, `补跑应恰好一次，实际日志里有 ${fired} 次：${JSON.stringify(out.slice(-400))}`).toBe(1);
+      expect(
+        fired,
+        `补跑应恰好一次，实际日志里有 ${fired} 次：${JSON.stringify(out.slice(-400))}`,
+      ).toBe(1);
     } finally {
       child.kill();
     }
@@ -960,16 +1197,28 @@ describe("serve-main · 定时运行（--every/--spec）的真接线", () => {
 describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）", () => {
   it("hostFromArgv：非 --host 的参数被跳过，不是终止扫描（continue 的语义）", () => {
     // 变异成 break 时，`verbose` 之后的 --host 永远不会被看到 ⇒ 这里必红。
-    expect(hostFromArgv(["verbose", "--host", "127.0.0.1"])).toEqual({ host: "127.0.0.1" });
-    expect(hostFromArgv(["verbose", "--port=1", "--host=localhost"])).toEqual({ host: "localhost" });
+    expect(hostFromArgv(["verbose", "--host", "127.0.0.1"])).toEqual({
+      host: "127.0.0.1",
+    });
+    expect(hostFromArgv(["verbose", "--port=1", "--host=localhost"])).toEqual({
+      host: "localhost",
+    });
   });
 
   it("显式 --host 真的进 startServe：横幅印的是给的那个地址，而不是回环默认", async () => {
     ensureFreshDist();
-    const port = 18794;
-    const child = spawn(process.execPath, [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`, "--host=localhost"], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const port = testPort(18794);
+    const child = spawn(
+      process.execPath,
+      [
+        path.join(HEADLESS_DIST, "serve-main.js"),
+        `--port=${port}`,
+        "--host=localhost",
+      ],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     try {
       const line = await firstLine(child.stdout!, 15_000);
       // 条件展开被写反（!== → === / 三元分支互换）时，host 根本不注入，
@@ -983,13 +1232,21 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
 
   it("绑到 0.0.0.0（带 token）时横幅必须补一句「本机用回环连」", async () => {
     ensureFreshDist();
-    const port = 18795;
+    const port = testPort(18795);
     // 那句提示在**第二行**：`exposure` 以换行开头（它是追加给告警行的），所以这里
     // 只能读整段输出，firstLine 会把它截掉 —— 我第一版就是这么误判成产品缺陷的。
-    const readAll = (child: ReturnType<typeof spawn>, want: (text: string) => boolean, ms: number) =>
+    const readAll = (
+      child: ReturnType<typeof spawn>,
+      want: (text: string) => boolean,
+      ms: number,
+    ) =>
       new Promise<string>((resolve, reject) => {
         let text = "";
-        const timer = setTimeout(() => reject(new Error(`等输出超时，已收到：${JSON.stringify(text)}`)), ms);
+        const timer = setTimeout(
+          () =>
+            reject(new Error(`等输出超时，已收到：${JSON.stringify(text)}`)),
+          ms,
+        );
         child.stdout!.on("data", (c: Buffer | string) => {
           text += c.toString();
           if (want(text)) {
@@ -1004,18 +1261,29 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
 
     const wildcard = spawn(
       process.execPath,
-      [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port}`, "--host=0.0.0.0"],
-      { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, OX_SERVE_TOKEN: "probe-token" } },
+      [
+        path.join(HEADLESS_DIST, "serve-main.js"),
+        `--port=${port}`,
+        "--host=0.0.0.0",
+      ],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, OX_SERVE_TOKEN: "probe-token" },
+      },
     );
     let wildcardOut: string;
     try {
-      wildcardOut = await readAll(wildcard, (t) => t.includes("OxCommander serve:") && t.includes("已绑定"), 15_000);
+      wildcardOut = await readAll(
+        wildcard,
+        (t) => t.includes("OxCommander serve:") && t.includes("已绑定"),
+        15_000,
+      );
       expect(wildcardOut).toContain(`http://0.0.0.0:${port}/`);
       // 这句提示是 fail-closed 那轮的"暴露面要说破"半边：通配地址上没有回环可点，
       // 少了这句，操作者会以为 0.0.0.0 不能本机连。
       expect(wildcardOut).toContain(`本机可直接用 http://127.0.0.1:${port}`);
     } finally {
-      wildcard.kill();
+      await killAndWait(wildcard);
     }
 
     // IPv6 通配（`::`）：那句提示的条件是"0.0.0.0 **或** ::"，第二个操作数只有真绑过
@@ -1024,39 +1292,59 @@ describe("serve-main · 绑定地址与暴露提示（310e6a7 的存活位点）
     const v6Port = port + 2;
     const v6 = spawn(
       process.execPath,
-      [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${v6Port}`, "--host=::"],
-      { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, OX_SERVE_TOKEN: "probe-token" } },
+      [
+        path.join(HEADLESS_DIST, "serve-main.js"),
+        `--port=${v6Port}`,
+        "--host=::",
+      ],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, OX_SERVE_TOKEN: "probe-token" },
+      },
     );
     let v6Out: string;
     try {
       v6Out = await readAll(
         v6,
-        (t) => t.includes("OxCommander serve:") || t.includes("EADDR") || /listen|bind|失败/i.test(t),
+        (t) =>
+          t.includes("OxCommander serve:") ||
+          t.includes("EADDR") ||
+          /listen|bind|失败/i.test(t),
         15_000,
       );
     } finally {
-      v6.kill();
+      await killAndWait(v6);
     }
     if (v6Out.includes("OxCommander serve:")) {
       expect(v6Out).toContain("已绑定");
       expect(v6Out).toContain(`本机可直接用 http://127.0.0.1:${v6Port}`);
     } else {
-      console.warn(`本机无法绑定 ::（IPv6 不可用），这一档位点由 CI ubuntu 覆盖：${v6Out.slice(0, 200)}`);
+      console.warn(
+        `本机无法绑定 ::（IPv6 不可用），这一档位点由 CI ubuntu 覆盖：${v6Out.slice(0, 200)}`,
+      );
     }
 
     // 对照：回环绑定不该出现这两句（否则"补一句"退化成无条件打印，三元分支就白写了）。
-    const loopback = spawn(process.execPath, [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port + 1}`], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const loopback = spawn(
+      process.execPath,
+      [path.join(HEADLESS_DIST, "serve-main.js"), `--port=${port + 1}`],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     try {
-      const out2 = await readAll(loopback, (t) => t.includes("OxCommander serve:"), 15_000);
+      const out2 = await readAll(
+        loopback,
+        (t) => t.includes("OxCommander serve:"),
+        15_000,
+      );
       expect(out2).not.toContain("已绑定");
       expect(out2).not.toContain("本机可直接用");
       // 反向对照还有一层含义：wildcard 那轮真的等到"已绑定"才继续，
       // 所以这里 0 命中不是"输出没来"，而是"确实不打这句"。
       expect(out2).toContain(`http://127.0.0.1:${port + 1}/`);
     } finally {
-      loopback.kill();
+      await killAndWait(loopback);
     }
   }, 60_000);
 });

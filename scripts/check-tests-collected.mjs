@@ -47,7 +47,8 @@ async function workerLimitProblem() {
   const override = process.env.VITEST_MAX_WORKERS;
   delete process.env.VITEST_MAX_WORKERS;
   try {
-    const { viteConfig } = await resolveConfig({ root: ROOT, watch: false });
+    // vitest 5 起 resolveConfig 直接返回解析后的配置，不再包一层 { viteConfig }。
+    const viteConfig = await resolveConfig({ root: ROOT, watch: false });
     const configured = viteConfig.test?.maxWorkers;
     if (!Number.isInteger(configured) || configured < 1 || configured > 4) {
       return (
