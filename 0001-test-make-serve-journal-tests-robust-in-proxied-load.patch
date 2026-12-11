@@ -1,0 +1,77 @@
+From 3926906b64c437985d839c8f8871dde95a71c0fa Mon Sep 17 00:00:00 2001
+From: fengxingxuerong <feixingxuerong333@gmail.com>
+Date: Fri, 11 Dec 2026 17:47:39 +0000
+Subject: [PATCH] test: make serve/journal tests robust in proxied, loaded
+ environments
+
+headless-serve: fetch to 127.0.0.2 was routed to the env proxy (NO_PROXY usually only lists 127.0.0.1) and hung until the 20s test timeout; add the loopback address to NO_PROXY before fetching. sandbox-journal perf ratio: single wall-clock samples inverted under shared-CPU load (61ms vs 21ms); measure each path 3x and compare minima. Full suite: 111 files / 3303 tests passed, 8 skipped.
+---
+ src/headless-serve.test.ts  |  7 +++++++
+ src/sandbox-journal.test.ts | 30 ++++++++++++++++++++++--------
+ 2 files changed, 29 insertions(+), 8 deletions(-)
+
+diff --git a/src/headless-serve.test.ts b/src/headless-serve.test.ts
+index c2c072d..7b8466f 100644
+--- a/src/headless-serve.test.ts
++++ b/src/headless-serve.test.ts
+@@ -1041,6 +1041,13 @@ describe("serve · 绑定地址与请求边界", () => {
+     const srv = await startServe({ host: "127.0.0.2", authToken: "s3cret", run: async () => 0 });
+     open.push(srv);
+     expect(srv.host).toBe("127.0.0.2");
++    // 代理环境（NODE_USE_ENV_PROXY / 企业代理）下 NO_PROXY 通常只含 127.0.0.1，
++    // fetch 到 127.0.0.2 会被送去代理并挂到超时 —— 请求根本没到 serve，
++    // 红的是测试的出站路径，不是绑定/鉴权。先把这个回环地址补进 NO_PROXY。
++    for (const name of ["NO_PROXY", "no_proxy"] as const) {
++      const parts = (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
++      if (!parts.includes("127.0.0.2")) process.env[name] = [...parts, "127.0.0.2"].join(",");
++    }
+     // 绑定地址不是装饰：请求打到 127.0.0.2 上确实被 401 拦住（authToken 生效）。
+     expect((await fetch(`http://127.0.0.2:${srv.port}/state`)).status).toBe(401);
+     expect((await fetch(`http://127.0.0.2:${srv.port}/state?token=s3cret`)).status).toBe(200);
+diff --git a/src/sandbox-journal.test.ts b/src/sandbox-journal.test.ts
+index 6a6afed..8aa40af 100644
+--- a/src/sandbox-journal.test.ts
++++ b/src/sandbox-journal.test.ts
+@@ -465,17 +465,31 @@ it("内容相同但 mtime 变化时仍按 modify 记（容忍 false positive，
+     const body = "x".repeat(4096);
+     for (let i = 0; i < 300; i++) write(root, `src/mod${i % 12}/file${i}.js`, body);
+ 
++    // 单次墙钟在共享/低核机器上会被邻居负载污染（实测 journal 61ms vs
++    // ZoneGuard 21ms 的倒挂，单独复跑又绿）：各测 3 次取最小值，比的是
++    // 两条路径本身的成本下限，而不是谁刚好撞上一次调度抖动。
++    const measureMin = (fn: () => void): number => {
++      let best = Number.POSITIVE_INFINITY;
++      for (let i = 0; i < 3; i++) {
++        const start = Date.now();
++        fn();
++        best = Math.min(best, Math.max(1, Date.now() - start));
++      }
++      return best;
++    };
++
+     const journal = new FileJournal();
+-    const journalStart = Date.now();
+-    const token = journal.begin(root, ["src"]);
+-    journal.changed(token);
+-    const journalMs = Math.max(1, Date.now() - journalStart);
++    const journalMs = measureMin(() => {
++      const token = journal.begin(root, ["src"]);
++      journal.changed(token);
++    });
+ 
+     const zoneGuard = new ZoneGuard();
+-    const zgStart = Date.now();
+-    const snapshot = zoneGuard.snapshot(root);
+-    zoneGuard.diff(root, snapshot);
+-    const zgMs = Math.max(1, Date.now() - zgStart);
++    let snapshot = zoneGuard.snapshot(root);
++    const zgMs = measureMin(() => {
++      snapshot = zoneGuard.snapshot(root);
++      zoneGuard.diff(root, snapshot);
++    });
+ 
+     // Journal does 2 stat-walks, ZoneGuard does 2 read+hash-walks. Require a
+     // real gap but not a flaky one: 1.5× is the floor, typically much more.
+-- 
+2.43.0
+
