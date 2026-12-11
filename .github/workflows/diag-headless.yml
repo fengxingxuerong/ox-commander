@@ -1,0 +1,14 @@
+name: diag-headless
+permissions: {contents: write}
+on:
+  push:
+    branches: [fix/vitest5-coverage-adapt]
+    paths: ['.github/workflows/diag-headless.yml']
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          grep -n '187' src/headless-entries.test.ts
+          grep -nE 'pool|baselineCache|cache|jobs|concurr' scripts/mutation-check.mjs | head -n 80
