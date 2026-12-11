@@ -63,9 +63,9 @@ jobs:
                                       break
                               j += 1
                           lines[i] = text[:j] + ', { cause: ' + var + ' }' + text[j:]
-                  elif 'let kept = 0;' in text:
-                      lines[i] = text.replace('let kept = 0;', 'let remaining = capBytes;')
-                      for j in range(i + 1, min(i + 25, len(lines))):
+                  elif text.strip() == 'kept = capBytes;':
+                      lines[i] = ''
+                      for j in range(0):
                           if 'const remaining = capBytes - kept;' in lines[j]:
                               lines[j] = ''
                           elif lines[j].strip() == 'kept = capBytes;':
