@@ -1,0 +1,81 @@
+name: apply-eslint10-fixes
+on:
+  push:
+    branches: [fix/eslint10-adapt]
+    paths: ['.github/workflows/apply-eslint10-fixes.yml']
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: fix/eslint10-adapt
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npx eslint . --format json --output-file /tmp/eslint.json || true
+      - name: 按 eslint 报告修复新规则报错
+        run: |
+          python3 - <<'PY'
+          import json, re, pathlib
+          data = json.load(open('/tmp/eslint.json'))
+          for f in data:
+              msgs = [m for m in f['messages'] if m.get('ruleId') in ('preserve-caught-error', 'no-useless-assignment')]
+              if not msgs:
+                  continue
+              p = pathlib.Path(f['filePath'])
+              lines = p.read_text().split('\n')
+              for m in sorted(msgs, key=lambda x: -x['line']):
+                  i = m['line'] - 1
+                  text = lines[i]
+                  if m['ruleId'] == 'preserve-caught-error':
+                      var = 'err'
+                      for prev in lines[max(0, i - 6):i + 1]:
+                          cm = re.search(r'catch\s*\(\s*(\w+)', prev)
+                          if cm:
+                              var = cm.group(1)
+                      start = text.index('new Error(') + len('new Error')
+                      depth = 0; quote = None; j = start
+                      while j < len(text):
+                          c = text[j]
+                          if quote:
+                              if c == '\\':
+                                  j += 1
+                              elif c == quote:
+                                  quote = None
+                          elif c in '\'"`':
+                              quote = c
+                          elif c == '(':
+                              depth += 1
+                          elif c == ')':
+                              depth -= 1
+                              if depth == 0:
+                                  break
+                          j += 1
+                      lines[i] = text[:j] + ', { cause: ' + var + ' }' + text[j:]
+                  else:
+                      dm = re.match(r'^(\s*)let\s+(\w+)(?:\s*:\s*([^=;]+?))?\s*=\s*(.+);\s*$', text)
+                      if not dm:
+                          print('SKIP', f['filePath'], m['line'], text); continue
+                      indent, name, typ, init = dm.groups()
+                      if not typ:
+                          s = init.strip()
+                          if s[:1] in '\'"`': typ = 'string'
+                          elif re.match(r'-?\d', s): typ = 'number'
+                          elif s in ('true', 'false'): typ = 'boolean'
+                      lines[i] = indent + 'let ' + name + ((': ' + typ.strip()) if typ else '') + ';'
+                  print('FIXED', f['filePath'], m['line'], m['ruleId'])
+              p.write_text('\n'.join(lines))
+          PY
+      - run: git diff
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A ':!.github/workflows/apply-eslint10-fixes.yml'
+          git commit -m 'fix(lint): 适配 eslint 10 recommended 新规则' -m 'preserve-caught-error: 重抛时保留 cause；no-useless-assignment: 去掉被覆盖的初始赋值。'
+          git push
