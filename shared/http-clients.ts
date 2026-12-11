@@ -112,7 +112,7 @@ export async function readBodyWithCap(res: FetchLikeResponse, capBytes: number):
     if (chunk.byteLength > remaining) {
       if (remaining > 0) {
         out += decoder.decode(chunk.slice(0, remaining), { stream: true });
-        kept = capBytes;
+
       }
       dropped += chunk.byteLength - Math.max(0, remaining);
       // Budget spent: stop pulling from the wire. No flush — the held tail of
@@ -268,7 +268,7 @@ function openAiCallsFromFragments(fragments: readonly RawToolCallFragment[]): To
 function anthropicCallsFromFragments(fragments: readonly RawToolCallFragment[]): ToolCall[] {
   return parseAnthropicToolCalls(
     fragments.map((f) => {
-      let input: unknown = {};
+      let input: unknown;
       try {
         input = f.argumentsJson === "" ? {} : JSON.parse(f.argumentsJson);
       } catch {

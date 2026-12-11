@@ -110,7 +110,7 @@ function readProjectConfig(rootAbs: string): { config: ProjectChatConfig; issues
 function policyFingerprint(dirs: readonly string[]): string[] {
   const out: string[] = [];
   for (const dir of dirs) {
-    let names: string[] = [];
+    let names: string[];
     try {
       names = fs.readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
     } catch {

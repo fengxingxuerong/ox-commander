@@ -204,7 +204,7 @@ export class ChatSessionStore {
 
   private rebuildIndex(): ChatIndex {
     const sessions: ChatSessionSummary[] = [];
-    let names: string[] = [];
+    let names: string[];
     try {
       names = fs.readdirSync(this.sessionsAbs).filter((n) => n.endsWith(".json"));
     } catch {

@@ -49,7 +49,7 @@ export function registerReceiptHandlers(): void {
         // （与 electron/atomic-file.ts 同一道纪律）。
         receipt = JSON.parse(stripBom(rec.receiptJson)) as DeliveryReceipt;
       } catch (err) {
-        throw new Error(`凭据读不出来：${(err as Error).message}`);
+        throw new Error(`凭据读不出来：${(err as Error).message}`, { cause: err });
       }
 
       const fingerprint = verifyReceiptFingerprint(receipt, sha256);
