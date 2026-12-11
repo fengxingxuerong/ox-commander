@@ -37,25 +37,41 @@ jobs:
                           cm = re.search(r'catch\s*\(\s*(\w+)', prev)
                           if cm:
                               var = cm.group(1)
-                      start = text.index('new Error(') + len('new Error')
-                      depth = 0; quote = None; j = start
-                      while j < len(text):
-                          c = text[j]
-                          if quote:
-                              if c == '\\':
-                                  j += 1
-                              elif c == quote:
-                                  quote = None
-                          elif c in '\'"`':
-                              quote = c
-                          elif c == '(':
-                              depth += 1
-                          elif c == ')':
-                              depth -= 1
-                              if depth == 0:
+                      if text.rstrip().endswith('('):
+                          for j in range(i + 1, min(i + 9, len(lines))):
+                              if lines[j].strip() == ');':
+                                  indent = lines[j][:len(lines[j]) - len(lines[j].lstrip())]
+                                  lines[j] = indent + '{ cause: ' + var + ' });'
                                   break
-                          j += 1
-                      lines[i] = text[:j] + ', { cause: ' + var + ' }' + text[j:]
+                      else:
+                          start = text.index('new Error(') + len('new Error')
+                          depth = 0; quote = None; j = start
+                          while j < len(text):
+                              c = text[j]
+                              if quote:
+                                  if c == '\\':
+                                      j += 1
+                                  elif c == quote:
+                                      quote = None
+                              elif c in '\'"`':
+                                  quote = c
+                              elif c == '(':
+                                  depth += 1
+                              elif c == ')':
+                                  depth -= 1
+                                  if depth == 0:
+                                      break
+                              j += 1
+                          lines[i] = text[:j] + ', { cause: ' + var + ' }' + text[j:]
+                  elif 'let kept = 0;' in text:
+                      lines[i] = text.replace('let kept = 0;', 'let remaining = capBytes;')
+                      for j in range(i + 1, min(i + 25, len(lines))):
+                          if 'const remaining = capBytes - kept;' in lines[j]:
+                              lines[j] = ''
+                          elif lines[j].strip() == 'kept = capBytes;':
+                              lines[j] = ''
+                          elif 'kept += chunk.byteLength;' in lines[j]:
+                              lines[j] = lines[j].replace('kept +=', 'remaining -=')
                   else:
                       dm = re.match(r'^(\s*)let\s+(\w+)(?:\s*:\s*([^=;]+?))?\s*=\s*(.+);\s*$', text)
                       if not dm:
@@ -77,5 +93,5 @@ jobs:
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add -A ':!.github/workflows/apply-eslint10-fixes.yml'
-          git commit -m 'fix(lint): 适配 eslint 10 recommended 新规则' -m 'preserve-caught-error: 重抛时保留 cause；no-useless-assignment: 去掉被覆盖的初始赋值。'
+          git commit -m 'fix(lint): 适配 eslint 10 recommended 新规则' -m 'preserve-caught-error: 重抛时保留 cause；no-useless-assignment: 去掉被覆盖的初始赋值（kept 改为 remaining 预算变量）。'
           git push
