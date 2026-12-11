@@ -1,0 +1,20 @@
+name: diag-vitest5
+on:
+  push:
+    branches: [fix/vitest5-coverage-adapt]
+    paths: ['.github/workflows/diag-vitest5.yml']
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: fix/vitest5-coverage-adapt
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: |
+          npx vitest list > /tmp/list.txt 2>/tmp/list.err; echo "list lines: $(wc -l < /tmp/list.txt)"; head -5 /tmp/list.txt; cat /tmp/list.err
+          sort /tmp/list.txt | uniq -d | head -40; echo "dup lines: $(sort /tmp/list.txt | uniq -d | wc -l)"
+      - run: npx vitest run --reporter=basic 2>&1 | tail -30
