@@ -229,7 +229,7 @@ export class AuditLog {
    */
   private readFingerprint(): string {
     const files = this.files();
-    let tail = "";
+    let tail: string;
     try {
       const st = fs.statSync(this.current);
       // mtimeMs catches an external append; size catches one with a coarser

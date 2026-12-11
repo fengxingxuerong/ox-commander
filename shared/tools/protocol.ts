@@ -88,7 +88,7 @@ export function parseToolTurn(text: string, opts: { extraSpecs?: readonly Dynami
       }
       const name = raw.tool ?? raw.name;
       const args = raw.arguments ?? raw.args ?? {};
-      let invalid: string | null = null;
+      let invalid: string | null;
       if (isToolName(name)) {
         invalid = validateToolArgs(name, args);
       } else {

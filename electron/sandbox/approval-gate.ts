@@ -117,7 +117,7 @@ export class ApprovalGate {
       return { ok: false, reason };
     }
 
-    let granted = false;
+    let granted: boolean;
     try {
       granted = await this.request(command, args);
     } catch (err) {

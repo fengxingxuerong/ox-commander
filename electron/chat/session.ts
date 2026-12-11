@@ -411,7 +411,7 @@ export class ChatSession {
       });
       return;
     }
-    let summary = "";
+    let summary: string;
     try {
       summary = (await this.runSummarizer(plan.source)).trim();
     } catch (e) {

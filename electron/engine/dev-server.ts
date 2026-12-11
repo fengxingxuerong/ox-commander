@@ -72,7 +72,7 @@ export async function pollDevServer(url: string, opts: PollOptions = {}): Promis
   const now = opts.now ?? Date.now;
   const startedAt = now();
   let attempts = 0;
-  let lastDetail = "未发起探活";
+  let lastDetail: string;
   for (;;) {
     attempts += 1;
     try {
