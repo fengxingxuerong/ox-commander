@@ -19,7 +19,7 @@
  *   2. 逐段有名：verify 链里每一段的 npm script 名，必须在 README 与 gates.md 里都被提到
  *      —— 这条抓的是「进了串但清单漏行」，比第 1 条更常犯
  *   3. 用例数：文档声明的「A 通过 + B 跳过」必须在两份文档里一致，且 A 必须等于
- *      `vitest list` 当场收集到的用例数（可选 companions：合计 == A+B、
+ *      `vitest run --reporter=json` 当场汇总的可执行用例数（vitest 5 的 list 不展开参数化用例）（可选 companions：合计 == A+B、
  *      文件数 == list 输出里的不同文件数）
  *   4. 变异规模：「N 个目标 / N 处位点」必须等于 `site-baseline.mjs --json` 的
  *      `targets` 与 `baselineSites` —— README 顶上那句「最新一次全量 881/881（51 目标）」
@@ -46,6 +46,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -183,6 +184,35 @@ function listCollected() {
   });
 }
 
+/**
+ * vitest 5 的 `vitest list` 不再展开 test.each/describe.each 的参数化用例
+ * （占位符 %s/%i/${field} 原样输出一行），行数比真实可执行用例少 32 条。
+ * 用例数真值改从 `vitest run --reporter=json` 的汇总取：
+ * 可执行 = numTotalTests - numPendingTests - numTodoTests。
+ * 有用例失败时 run 退出码非 0，但 json 汇总仍会写出，计数照常可用；
+ * 失败本身由 verify 链的 test 段判红，这里不重复判。
+ */
+function runCollected() {
+  const outFile = path.join(os.tmpdir(), `ox-vitest-count-${process.pid}.json`);
+  const r = spawnSync(
+    process.execPath,
+    [path.join(ROOT, "node_modules", "vitest", "vitest.mjs"), "run", "--reporter=json", `--outputFile=${outFile}`],
+    { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, CI: "1" } },
+  );
+  let parsed;
+  try { parsed = JSON.parse(fs.readFileSync(outFile, "utf8")); } catch { parsed = null; }
+  try { fs.unlinkSync(outFile); } catch { /* 临时文件清不掉不影响判定 */ }
+  if (!parsed || typeof parsed.numTotalTests !== "number") {
+    return { code: r.status ?? -1, total: 0, pending: 0, todo: 0, err: String(r.stderr ?? "") };
+  }
+  return {
+    code: r.status ?? -1,
+    total: parsed.numTotalTests,
+    pending: parsed.numPendingTests ?? 0,
+    todo: parsed.numTodoTests ?? 0,
+    err: String(r.stderr ?? ""),
+  };
+}
 /** 从 list 输出里算出「可执行用例数」与「有可执行用例的文件数」。 */
 function parseList(out) {
   const files = new Set();
@@ -432,13 +462,18 @@ for (const rel of SEGMENT_DOCS) {
   mutEverywhere.push({ rel, targets: claims(text, TARGET_RE), sites: claims(text, SITE_RE) });
 }
 
-let live = null;
+let live;
 if (!listMode) {
   const r = await listCollected();
   if (r.code !== 0) {
     fail(`\`vitest list\` 退出码 ${r.code} —— 收集本身失败，用例数真值不可用：\n${r.err.slice(-800)}`);
   }
-  live = parseList(r.out);
+  const listed = parseList(r.out);
+  const run = runCollected();
+  if (run.total === 0) {
+    fail(`\`vitest run --reporter=json\` 没给出用例汇总（exit=${run.code}）—— 用例数真值不可用：\n${run.err.slice(-800)}`);
+  }
+  live = { tests: run.total - run.pending - run.todo, files: listed.files };
   if (live.tests === 0) {
     fail("`vitest list` 一条用例都没列出 —— 收集过程坏了。空集合不等于「数字都对」。");
   }
@@ -519,7 +554,7 @@ if (problems.length > 0) {
   console.error(
     "\n处置：改文档，让数字等于实物。真值来自这几条命令，不是上一版文档：\n" +
       "  段数 = package.json 里 verify 切出的段数；\n" +
-      "  用例数 = 默认配置下 `npx vitest list` 的输出行数；\n" +
+      "  用例数 = 默认配置下 `npx vitest run --reporter=json` 汇总的 numTotalTests - numPendingTests - numTodoTests（vitest 5 的 list 不展开参数化用例，行数不可用）；\n" +
       "  文件数 = 那些行里不同的 *.test.* 文件名个数；\n" +
       "  变异规模 = `node scripts/site-baseline.mjs --json` 的 targets 与 baselineSites。\n" +
       "若是往链里加了新段：README 门禁节、references/gates.md 逐段表、SKILL.md 的段数\n" +

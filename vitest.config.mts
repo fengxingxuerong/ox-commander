@@ -13,6 +13,8 @@ export default defineConfig({
     },
   },
   test: {
+    // vitest 5 起 clearMocks 默认 true：会清掉 beforeAll/describe 阶段记录的 mock 调用（preload.test 即因此红）。显式关掉，保持 v4 语义。
+    clearMocks: false,
     // 本机 os.cpus() 虚报 20 核；不设上限会开 19 个真进程测试 worker，打穿 Windows 提交限额。
     maxWorkers: 4,
     // 2026-10-13：默认 5s → 20s。CI 的 site 全量审计用 --jobs=3 在 2 vCPU 上跑，
