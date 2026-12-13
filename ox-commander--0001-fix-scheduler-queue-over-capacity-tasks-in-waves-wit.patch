@@ -1,0 +1,127 @@
+From 021bc8210e1906df51c86cf41d284b41c4caf2ce Mon Sep 17 00:00:00 2001
+From: realcap <realcap@local>
+Date: Sun, 13 Dec 2026 06:01:54 +0000
+Subject: [PATCH] fix(scheduler): queue over-capacity tasks in waves within the
+ batch
+
+Tasks beyond total agent concurrency were marked no-agent failures and
+burned repair rounds; with tasks > concurrency*(rounds+1) delivery was
+impossible even when every task would succeed (real run: cap=4, 13
+tasks, 1 repair round -> 5 tasks never dispatched, blocked).
+Now dispatchable tasks run first and the remainder re-plans in the
+same batch until drained; truly unassignable tasks still report
+no-agent. Hard concurrency cap unchanged.
+---
+ electron/engine/scheduler.ts | 17 +++++++++++++++++
+ src/scheduler.test.ts        | 37 ++++++++++++++++++++++--------------
+ 2 files changed, 40 insertions(+), 14 deletions(-)
+
+diff --git a/electron/engine/scheduler.ts b/electron/engine/scheduler.ts
+index 782f51c..d47e5c3 100644
+--- a/electron/engine/scheduler.ts
++++ b/electron/engine/scheduler.ts
+@@ -610,6 +610,23 @@ export class Scheduler {
+     }
+ 
+     const agentPool = await this.planPool(tasks, opts?.preferredAgentId, opts?.taskFailures);
++    // [realcap 2026-12-13] 容量分波：同批任务数超过池总并发时，超额任务此前
++    // 直接判 no-agent 失败、靠重修轮重试 —— 任务数 > 总并发×(重修轮+1) 时
++    // 全部任务即使都能成功也永远交付不了（实测 1 个 maxConcurrency=4 的
++    // 执行器 + 13 个独立任务 + 1 轮重修：8 个完成、5 个从未被派发即判失败）。
++    // 满载是排队问题不是失败：本波能派的先派，落定后剩余任务在同一批内
++    // 重新规划下一波（guard 按波结算，越权归因反而更细）。一波都派不出去
++    // （无合格执行器/预算耗尽）时不分波，照旧如实 no-agent，不会空转。
++    const assignedIdx = tasks.map((_, i) => i).filter((i) => agentPool[i]);
++    if (assignedIdx.length > 0 && assignedIdx.length < tasks.length) {
++      const pendingIdx = tasks.map((_, i) => i).filter((i) => !agentPool[i]);
++      const wave = await this.runBatch(assignedIdx.map((i) => tasks[i]!), projectRoot, opts);
++      const rest = await this.runBatch(pendingIdx.map((i) => tasks[i]!), projectRoot, opts);
++      const merged: DispatchOutcome[] = new Array(tasks.length);
++      assignedIdx.forEach((taskIdx, k) => { merged[taskIdx] = wave[k]!; });
++      pendingIdx.forEach((taskIdx, k) => { merged[taskIdx] = rest[k]!; });
++      return merged;
++    }
+     // 项目约定（B3）：每次 runBatch 现读一次（项目根的 OX.md / AGENTS.md）。
+     // 局部常量而不是实例字段 —— 批内 jobs 并发跑，字段会被后一个批覆盖。
+     //
+diff --git a/src/scheduler.test.ts b/src/scheduler.test.ts
+index afd8e3b..085c30f 100644
+--- a/src/scheduler.test.ts
++++ b/src/scheduler.test.ts
+@@ -1051,7 +1051,7 @@ describe("Scheduler · 批内并发准入（maxConcurrency 是硬上限）", ()
+     expect(outcomes.map((o) => o.ok)).toEqual([true, true]);
+   });
+ 
+-  it("唯一 agent 满载时第二个任务如实 no-agent，不硬派", async () => {
++  it("唯一 agent 满载时第二个任务排队等下一波，不硬派也不判失败（realcap 分波）", async () => {
+     // router 报"无人可派"后，planPool 的 round-robin 兜底（?? available[i % n]）
+     // 会把任务硬塞回满载者 —— 并发准入闸必须连兜底路径一起把关。
+     const dispatched: string[] = [];
+@@ -1059,14 +1059,12 @@ describe("Scheduler · 批内并发准入（maxConcurrency 是硬上限）", ()
+     const registry = new AgentRegistry([{ adapter: a1 }]);
+     const sched = new Scheduler([a1], [], { registry, router: createCapabilityRouter() });
+     const outcomes = await sched.runBatch([zTask("t1"), zTask("t2")], ".");
+-    // 旧实现：["a1", "a1"]
+-    expect(dispatched).toEqual(["a1"]);
+-    expect(outcomes[0]!.ok).toBe(true);
+-    expect(outcomes[1]!.ok).toBe(false);
+-    expect(outcomes[1]!.errorClass).toBe("no-agent");
++    // 分波排队：t2 等 t1 落定后由同一 agent 接（并发上限不破，任务不判失败）
++    expect(dispatched).toEqual(["a1", "a1"]);
++    expect(outcomes.map((o) => o.ok)).toEqual([true, true]);
+   });
+ 
+-  it("preferredAgentId 点名超过并发上限 → 超出部分 no-agent（点名不静默改派）", async () => {
++  it("preferredAgentId 点名超过并发上限 → 超出部分排队等同 agent（点名不静默改派）", async () => {
+     // 点名是显式意图：满了就是满了，静默改派别人违背点名语义；
+     // 超出的任务走 no-agent，由修复轮在 agent 空闲后自然重试。
+     const dispatched: string[] = [];
+@@ -1075,10 +1073,21 @@ describe("Scheduler · 批内并发准入（maxConcurrency 是硬上限）", ()
+     const registry = new AgentRegistry([{ adapter: a1 }, { adapter: a2 }]);
+     const sched = new Scheduler([a1, a2], [], { registry, router: createCapabilityRouter() });
+     const outcomes = await sched.runBatch([zTask("t1"), zTask("t2")], ".", { preferredAgentId: "a1" });
+-    // 旧实现：["a1", "a1"]
+-    expect(dispatched).toEqual(["a1"]);
+-    expect(outcomes[0]!.ok).toBe(true);
+-    expect(outcomes[1]!.errorClass).toBe("no-agent");
++    // 点名不改派：t2 排队等 a1 空闲后仍由 a1 接
++    expect(dispatched).toEqual(["a1", "a1"]);
++    expect(outcomes.map((o) => o.ok)).toEqual([true, true]);
++  });
++
++  it("任务数远超总并发时分波排空，不烧重修轮（realcap：cap=4 × 13 任务）", async () => {
++    const dispatched: string[] = [];
++    const a1 = cap1("a1", 4, dispatched);
++    const registry = new AgentRegistry([{ adapter: a1 }]);
++    const sched = new Scheduler([a1], [], { registry, router: createCapabilityRouter() });
++    const tasks = Array.from({ length: 13 }, (_, i) => zTask(`t${i}`));
++    const outcomes = await sched.runBatch(tasks, ".");
++    expect(dispatched).toHaveLength(13);
++    expect(outcomes.map((o) => o.ok)).toEqual(Array(13).fill(true));
++    expect(outcomes.map((o) => o.taskId)).toEqual(tasks.map((t) => t.id));
+   });
+ 
+   it("legacy 池不受并发准入影响（v1 round-robin 原样）", async () => {
+@@ -1168,7 +1177,7 @@ describe("Scheduler · 批内并发准入（maxConcurrency 是硬上限）", ()
+   it("满载改派只考虑 registry 注册过的 agent（registry 是准入事实来源）", async () => {
+     // admitConcurrency 的 spare 查找遍历的 available 池在更早的环节就来自
+     // registry 注册列表 —— 未注册的 adapter 即使塞进构造列表也不会被改派
+-    // 选中，t2 如实 no-agent。这也说明 `!d` 半边是防御分支：正常路径下
++    // 选中，t2 排队等 a1 下一波（ghost 永不接单）。这也说明 `!d` 半边是防御分支：正常路径下
+     // available 里不存在 registry 缺席者。
+     const dispatched: string[] = [];
+     const declared = Object.assign(adapterWith("a1", true, { dispatched }), {
+@@ -1188,8 +1197,8 @@ describe("Scheduler · 批内并发准入（maxConcurrency 是硬上限）", ()
+       id, title: id, description: "d", zone: `${id}-zone`, dependencies: [], suggestedRole: "nobody",
+     });
+     const outcomes = await sched.runBatch([nobody("t1"), nobody("t2")], ".");
+-    expect(dispatched).toEqual(["a1"]);
+-    expect(outcomes.map((o) => o.ok)).toEqual([true, false]);
++    expect(dispatched).toEqual(["a1", "a1"]); // ghost 从未被派
++    expect(outcomes.map((o) => o.ok)).toEqual([true, true]);
+   });
+ });
+ 
+-- 
+2.43.0
+
