@@ -1136,13 +1136,27 @@ describe("Scheduler · 批内并发准入（maxConcurrency 是硬上限）", () 
   it("点名 legacy agent 不受并发闸限制（bypass，v1 语义）", async () => {
     // 直派路径的 registry 检查是 `d && !d.inferredLegacy` —— legacy 点名必须
     // 原样放行（v1 池没有并发概念），连续点名几次都照派。
+    // 分波排队（realcap）之后，只看 dispatched/outcomes 已经钉不住这条：
+    // `&& → ||` 变异把第二个任务判成超额、排到下一波，最终结果逐位相同，
+    // 差别只剩「同波并发还是分波串行」—— 故 collect 里记最大并发数。
+    // 原版两单同波并发（maxActive=2），变异体分波串行（maxActive=1）。
     const dispatched: string[] = [];
     const v1 = adapterWith("v1", true, { dispatched });
+    let active = 0;
+    let maxActive = 0;
+    v1.collect = async function* () {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 25));
+      active -= 1;
+      yield { kind: "completed", text: "done", timestamp: Date.now() };
+    };
     const registry = new AgentRegistry([{ adapter: v1 }]);
     const sched = new Scheduler([v1], [], { registry, router: createCapabilityRouter() });
     const outcomes = await sched.runBatch([zTask("t1"), zTask("t2")], ".", { preferredAgentId: "v1" });
     expect(dispatched).toEqual(["v1", "v1"]);
     expect(outcomes.map((o) => o.ok)).toEqual([true, true]);
+    expect(maxActive).toBe(2);
   });
 
   it("满载改派时 legacy agent 恒可接（无并发概念的池子是兜底资源）", async () => {

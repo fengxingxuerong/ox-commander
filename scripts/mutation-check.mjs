@@ -1014,7 +1014,7 @@ const SITE_BASELINE = {
   "electron/engine/git-status.ts": 9,
   "electron/engine/orchestrator.ts": 105,
   "electron/engine/router.ts": 25,
-  "electron/engine/scheduler.ts": 64,
+  "electron/engine/scheduler.ts": 65,
   "electron/engine/skills.ts": 6,
   "electron/engine/variant-store.ts": 4,
   "electron/engine/verifier.ts": 32,
