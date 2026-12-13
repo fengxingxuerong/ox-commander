@@ -610,6 +610,23 @@ export class Scheduler {
     }
 
     const agentPool = await this.planPool(tasks, opts?.preferredAgentId, opts?.taskFailures);
+    // [realcap 2026-12-13] 容量分波：同批任务数超过池总并发时，超额任务此前
+    // 直接判 no-agent 失败、靠重修轮重试 —— 任务数 > 总并发×(重修轮+1) 时
+    // 全部任务即使都能成功也永远交付不了（实测 1 个 maxConcurrency=4 的
+    // 执行器 + 13 个独立任务 + 1 轮重修：8 个完成、5 个从未被派发即判失败）。
+    // 满载是排队问题不是失败：本波能派的先派，落定后剩余任务在同一批内
+    // 重新规划下一波（guard 按波结算，越权归因反而更细）。一波都派不出去
+    // （无合格执行器/预算耗尽）时不分波，照旧如实 no-agent，不会空转。
+    const assignedIdx = tasks.map((_, i) => i).filter((i) => agentPool[i]);
+    if (assignedIdx.length > 0 && assignedIdx.length < tasks.length) {
+      const pendingIdx = tasks.map((_, i) => i).filter((i) => !agentPool[i]);
+      const wave = await this.runBatch(assignedIdx.map((i) => tasks[i]!), projectRoot, opts);
+      const rest = await this.runBatch(pendingIdx.map((i) => tasks[i]!), projectRoot, opts);
+      const merged: DispatchOutcome[] = new Array(tasks.length);
+      assignedIdx.forEach((taskIdx, k) => { merged[taskIdx] = wave[k]!; });
+      pendingIdx.forEach((taskIdx, k) => { merged[taskIdx] = rest[k]!; });
+      return merged;
+    }
     // 项目约定（B3）：每次 runBatch 现读一次（项目根的 OX.md / AGENTS.md）。
     // 局部常量而不是实例字段 —— 批内 jobs 并发跑，字段会被后一个批覆盖。
     //
